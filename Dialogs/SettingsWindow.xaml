@@ -172,12 +172,18 @@
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
                         <TextBlock x:Name="AssociationState" Style="{StaticResource RowLabel}" />
+                        <TextBlock x:Name="DefaultState" Style="{StaticResource RowLabel}" Margin="0,4,0,0" />
                         <TextBlock Style="{StaticResource Hint}" Margin="0,4,0,0"
-                                   Text="Registering adds NotepadX to the Open with list and to Windows Settings. Windows itself will not let an app take over a file type — the last step is yours to confirm." />
+                                   Text="Windows does not let an app take over a file type on its own — the choice has to be made in Windows Settings. The button below registers NotepadX and opens that page for you." />
+                        <TextBlock x:Name="DefaultHint" Style="{StaticResource Hint}" Margin="0,8,0,0"
+                                   Visibility="Collapsed" TextWrapping="Wrap" />
                         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                            <Button x:Name="RegisterButton" Content="Register file types" Padding="12,5" Margin="0,0,8,0" Click="Register_Click" />
-                            <Button x:Name="UnregisterButton" Content="Unregister" Padding="12,5" Margin="0,0,8,0" Click="Unregister_Click" />
+                            <Button x:Name="MakeDefaultButton" Content="Set as default for .txt and .md" Padding="12,5" Margin="0,0,8,0" Click="MakeDefault_Click" />
                             <Button Content="Open Windows default apps" Padding="12,5" Click="OpenDefaultApps_Click" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <Button x:Name="RegisterButton" Content="Register file types" Padding="12,5" Margin="0,0,8,0" Click="Register_Click" />
+                            <Button x:Name="UnregisterButton" Content="Unregister" Padding="12,5" Click="Unregister_Click" />
                         </StackPanel>
                     </StackPanel>
                 </Border>

@@ -28,6 +28,7 @@ public partial class SettingsWindow : Window
             (Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0");
 
         RefreshAssociationState();
+        Activated += (_, _) => RefreshAssociationState();
     }
 
     /// <summary>
@@ -221,6 +222,39 @@ public partial class SettingsWindow : Window
 
         RegisterButton.IsEnabled = !registered;
         UnregisterButton.IsEnabled = registered;
+
+        var missing = FileAssociation.MissingDefaults(FileAssociation.PrimaryExtensions);
+        DefaultState.Text = missing.Count == 0
+            ? "NotepadX opens .txt and .md files."
+            : "Windows still opens " + string.Join(" and ", missing) + " with another app.";
+
+        MakeDefaultButton.IsEnabled = missing.Count > 0;
+        if (missing.Count == 0) DefaultHint.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// What the user has to do once the Settings app is in front of them. Windows 11 opens
+    /// straight onto the app's own page; Windows 10 ignores that part of the link and lands
+    /// on the overview, so it takes one more step there.
+    /// </summary>
+    private static string DefaultAppsInstructions => NativeMethods.IsWindows11
+        ? "Windows Settings is now open on NotepadX. Pick .txt and .md in the list, then come back here."
+        : "Windows Settings is now open. Choose “Choose default apps by file type”, find .txt and .md, and pick NotepadX. Then come back here.";
+
+    private void MakeDefault_Click(object sender, RoutedEventArgs e)
+    {
+        if (!FileAssociation.MakeDefault(out string? error))
+        {
+            MessageBox.Show("Could not register NotepadX with Windows:" +
+                Environment.NewLine + Environment.NewLine + error,
+                "NotepadX", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        RefreshAssociationState();
+
+        DefaultHint.Text = DefaultAppsInstructions;
+        DefaultHint.Visibility = Visibility.Visible;
     }
 
     private void Register_Click(object sender, RoutedEventArgs e)
