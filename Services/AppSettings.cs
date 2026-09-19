@@ -33,6 +33,7 @@ public sealed class AppSettings : INotifyPropertyChanged
     private bool _wordCount;
     private bool _highlightMatches = true;
     private int _largeFileWarningMb = 20;
+    private bool _openMarkdownInPreview = true;
     private List<string> _findHistory = new();
 
     public AppTheme Theme { get => _theme; set => Set(ref _theme, value); }
@@ -54,6 +55,7 @@ public sealed class AppSettings : INotifyPropertyChanged
     public bool ShowWordCount { get => _wordCount; set => Set(ref _wordCount, value); }
     public bool HighlightAllMatches { get => _highlightMatches; set => Set(ref _highlightMatches, value); }
     public int LargeFileWarningMb { get => _largeFileWarningMb; set => Set(ref _largeFileWarningMb, value); }
+    public bool OpenMarkdownInPreview { get => _openMarkdownInPreview; set => Set(ref _openMarkdownInPreview, value); }
     public List<string> FindHistory { get => _findHistory; set => Set(ref _findHistory, value ?? new()); }
 
     private const int FindHistoryLimit = 15;

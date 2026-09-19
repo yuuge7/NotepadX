@@ -87,6 +87,7 @@ public partial class SettingsWindow : Window
         OpenInBox.SelectedIndex = S.OpenFilesIn == OpenFilesIn.NewWindow ? 1 : 0;
         StartupBox.SelectedIndex = S.SessionMode == SessionMode.OpenNewTab ? 1 : 0;
         AskSaveCheck.IsChecked = S.AskToSaveOnClose;
+        MarkdownPreviewCheck.IsChecked = S.OpenMarkdownInPreview;
         EncodingBox.SelectedItem = S.DefaultEncoding;
         EolBox.SelectedIndex = S.DefaultLineEnding == "LF" ? 1 : 0;
 
@@ -133,6 +134,7 @@ public partial class SettingsWindow : Window
             S.SessionMode = StartupBox.SelectedIndex == 1 ? SessionMode.OpenNewTab : SessionMode.ContinuePrevious;
         };
         AskSaveCheck.Click += (_, _) => S.AskToSaveOnClose = AskSaveCheck.IsChecked == true;
+        MarkdownPreviewCheck.Click += (_, _) => S.OpenMarkdownInPreview = MarkdownPreviewCheck.IsChecked == true;
         EncodingBox.SelectionChanged += (_, _) =>
         {
             if (_loading || EncodingBox.SelectedItem is not string n) return;
@@ -195,6 +197,7 @@ public partial class SettingsWindow : Window
         S.AutoIndent = d.AutoIndent;
         S.SessionMode = d.SessionMode;
         S.AskToSaveOnClose = d.AskToSaveOnClose;
+        S.OpenMarkdownInPreview = d.OpenMarkdownInPreview;
         S.OpenFilesIn = d.OpenFilesIn;
         S.DefaultEncoding = d.DefaultEncoding;
         S.DefaultLineEnding = d.DefaultLineEnding;

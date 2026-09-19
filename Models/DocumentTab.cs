@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using NotepadX.Controls;
 using NotepadX.Services;
 
 namespace NotepadX.Models;
@@ -18,6 +19,7 @@ public sealed class DocumentTab : INotifyPropertyChanged
     private bool _isDirty;
     private bool _isActive;
     private bool _isReadOnly;
+    private bool _isPreview;
     private TextEncodingInfo _encoding = TextFileIo.Utf8;
     private LineEnding _lineEnding = LineEnding.Crlf;
 
@@ -41,6 +43,15 @@ public sealed class DocumentTab : INotifyPropertyChanged
     /// <summary>Suppresses repeat prompts while one reload question is already on screen.</summary>
     public bool ReloadPromptOpen { get; set; }
 
+    /// <summary>The formatted view, created the first time this tab is previewed.</summary>
+    public MarkdownView? Preview { get; set; }
+
+    /// <summary>Set whenever the text changes, so the preview is rebuilt before it is next shown.</summary>
+    public bool PreviewStale { get; set; } = true;
+
+    /// <summary>How far down the preview was read, as a fraction, while another tab is shown.</summary>
+    public double PreviewScroll { get; set; }
+
     public DocumentTab()
     {
         Editor = new TextBox
@@ -58,7 +69,11 @@ public sealed class DocumentTab : INotifyPropertyChanged
             Tag = this
         };
         Editor.IsInactiveSelectionHighlightEnabled = true;
-        Editor.TextChanged += (_, _) => { if (!Suppressed) IsDirty = true; };
+        Editor.TextChanged += (_, _) =>
+        {
+            PreviewStale = true;
+            if (!Suppressed) IsDirty = true;
+        };
     }
 
     public string Title
@@ -69,6 +84,7 @@ public sealed class DocumentTab : INotifyPropertyChanged
             if (!Set(ref _title, value)) return;
             OnPropertyChanged(nameof(DisplayTitle));
             OnPropertyChanged(nameof(AccessibleName));
+            OnPropertyChanged(nameof(IsMarkdown));
         }
     }
 
@@ -81,7 +97,7 @@ public sealed class DocumentTab : INotifyPropertyChanged
     public string AccessibleName => Title;
 
     public string AccessibleStatus =>
-        (IsDirty ? "Unsaved changes. " : "") + (IsReadOnly ? "Read-only. " : "");
+        (IsDirty ? "Unsaved changes. " : "") + (IsReadOnly ? "Read-only. " : "") + (IsPreview ? "Preview. " : "");
 
     public string? FilePath
     {
@@ -115,6 +131,23 @@ public sealed class DocumentTab : INotifyPropertyChanged
         get => _isActive;
         set => Set(ref _isActive, value);
     }
+
+    /// <summary>Showing the formatted Markdown instead of the editable source.</summary>
+    public bool IsPreview
+    {
+        get => _isPreview;
+        set
+        {
+            if (!Set(ref _isPreview, value)) return;
+            OnPropertyChanged(nameof(IsEditing));
+            OnPropertyChanged(nameof(AccessibleStatus));
+        }
+    }
+
+    public bool IsEditing => !IsPreview;
+
+    /// <summary>Judged by extension, so an untitled tab only previews when asked to.</summary>
+    public bool IsMarkdown => Markdown.IsMarkdownFile(FilePath ?? Title);
 
     public bool IsReadOnly
     {

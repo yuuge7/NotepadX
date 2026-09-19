@@ -141,6 +141,11 @@
                             </ComboBox>
                         </Grid>
                         <CheckBox x:Name="AskSaveCheck" Content="Ask before closing tabs with unsaved changes" Margin="0,0,0,10" />
+                        <StackPanel Margin="0,0,0,10">
+                            <CheckBox x:Name="MarkdownPreviewCheck" Content="Open Markdown files in preview" />
+                            <TextBlock Style="{StaticResource Hint}" Margin="28,2,0,0"
+                                       Text="Shows .md files formatted, the way they read. Ctrl+Shift+V switches any tab between edit and preview." />
+                        </StackPanel>
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />

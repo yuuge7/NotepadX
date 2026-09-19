@@ -12,6 +12,7 @@ public sealed class SessionTab
     public LineEnding LineEnding { get; set; } = LineEnding.Crlf;
     public int CaretIndex { get; set; }
     public double ScrollOffset { get; set; }
+    public bool Preview { get; set; }
 }
 
 public sealed class SessionWindow

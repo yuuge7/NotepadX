@@ -31,6 +31,8 @@
 
     <Window.Resources>
 
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+
         <!-- ============ a single tab in the title bar ============ -->
         <DataTemplate x:Key="TabTemplate" DataType="{x:Type m:DocumentTab}">
             <!-- Bottom corners stay square and the bottom border is dropped, so the
@@ -179,6 +181,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <Menu Grid.Column="0" Style="{StaticResource AppMenuStyle}" Margin="4,3" VerticalAlignment="Center">
@@ -242,6 +245,9 @@
                         <MenuItem Header="Zoom out" InputGestureText="Ctrl+Minus" Command="{Binding ZoomOutCommand}" />
                         <MenuItem Header="Restore default zoom" InputGestureText="Ctrl+0" Command="{Binding ZoomResetCommand}" />
                         <Separator />
+                        <MenuItem Header="Markdown preview" InputGestureText="Ctrl+Shift+V" IsCheckable="True"
+                                  IsChecked="{Binding IsPreviewActive, Mode=TwoWay}" />
+                        <Separator />
                         <MenuItem Header="Word wrap" IsCheckable="True"
                                   IsChecked="{Binding Settings.WordWrap, Mode=TwoWay}" />
                         <MenuItem Header="Line numbers" IsCheckable="True"
@@ -266,7 +272,21 @@
                     </MenuItem>
                 </Menu>
 
-                <Button Grid.Column="1" Style="{StaticResource IconButtonStyle}"
+                <!-- Edit / Preview: a recessed track with the current mode raised out of it.
+                     Only Markdown tabs (and tabs already previewed) show it. -->
+                <Border Grid.Column="1" Style="{StaticResource SegmentTrackStyle}" Margin="0,0,6,0"
+                        Visibility="{Binding ShowViewSwitch, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel Orientation="Horizontal">
+                        <Button Style="{StaticResource SegmentButtonStyle}" Content="Edit"
+                                Tag="{Binding IsEditActive}" Command="{Binding ShowEditorCommand}"
+                                ToolTip="Edit the Markdown source (Ctrl+Shift+V)" />
+                        <Button Style="{StaticResource SegmentButtonStyle}" Content="Preview"
+                                Tag="{Binding IsPreviewActive}" Command="{Binding ShowPreviewCommand}"
+                                ToolTip="Read it formatted (Ctrl+Shift+V)" />
+                    </StackPanel>
+                </Border>
+
+                <Button Grid.Column="2" Style="{StaticResource IconButtonStyle}"
                         Margin="0,0,6,0" ToolTip="Settings"
                         Content="{StaticResource Glyph.Settings}"
                         Command="{Binding SettingsCommand}" />

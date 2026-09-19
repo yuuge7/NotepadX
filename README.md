@@ -4,7 +4,7 @@
 
 **The Windows 11 Notepad, on Windows 10 too — without the AI.**
 
-Tabs, dark mode, session restore, regex find and replace, line numbers.
+Tabs, dark mode, session restore, regex find and replace, line numbers, Markdown preview.
 No Copilot, no Rewrite, no Summarize, no account, no telemetry, no network code at all.
 
 [![CI](https://github.com/yuuge7/NotepadX/actions/workflows/ci.yml/badge.svg)](https://github.com/yuuge7/NotepadX/actions/workflows/ci.yml)
@@ -79,6 +79,19 @@ An inline bar, not a modal dialog that covers your text. Live match count, every
 view highlighted, match case, whole word, wrap around, recent-search history, and **full
 regular expressions** with `$1` group references in the replacement.
 
+### Markdown preview
+`.md` files open formatted: headings, lists, task lists, tables, quotes, GitHub alert
+blocks, code, links and local images, set for reading rather than editing. Flip between
+the source and the formatted view with `Ctrl+Shift+V` or the **Edit / Preview** switch;
+any tab can be previewed from **View › Markdown preview**. Find searches the text as it
+reads, links to headings scroll, links to other files open them in a tab, and printing a
+previewed tab prints it formatted.
+
+The preview keeps the no-network promise: web images are never downloaded (their
+description is shown instead), links only open when clicked, links to programs are shown
+in Explorer rather than run, and network paths (`\\server\share`) are refused outright.
+**Settings › Files** chooses whether Markdown opens in preview or as source.
+
 ### Text tools
 Under **Edit › Text tools**, applied to the selection or the whole document: sort lines,
 reverse line order, remove duplicate or empty lines, trim trailing whitespace, join lines,
@@ -116,6 +129,7 @@ does. **Settings › Files** switches that to a new window instead.
 | `Ctrl+W` | Close tab | `Ctrl` `+` / `-` / `0` | Zoom in / out / reset |
 | `Ctrl+Shift+T` | Reopen closed tab | `Ctrl+Tab` | Next tab |
 | `Ctrl+Shift+W` | Close window | `Esc` | Close the find bar |
+| `Ctrl+Shift+V` | Markdown preview | | |
 
 ### Command line
 
@@ -229,7 +243,7 @@ keep it that way unless there is a strong reason.
 2. Fork and clone the repository.
 3. `dotnet build NotepadX.slnx` — a clean build must produce zero warnings; CI runs with
    `-warnaserror`.
-4. `dotnet test tests\NotepadX.Tests\NotepadX.Tests.csproj` — should report 89 passing.
+4. `dotnet test tests\NotepadX.Tests\NotepadX.Tests.csproj` — should report 161 passing.
 5. `dotnet run` to launch it.
 6. Work on a branch. Pushing to a branch other than `main` runs the CI build and uploads
    the resulting executable as an artifact, so you can test a build without a release.
@@ -243,12 +257,14 @@ the secrets are absent, so forks build and release fine without it.
 App.xaml.cs              startup, single instance, command line, session bootstrap
 MainWindow.xaml(.cs)     title bar, tabs, menus, find bar, status bar, commands
 Models/DocumentTab       one tab; owns its TextBox so undo history survives tab switches
-Controls/                line number gutter, search match highlighter
+Controls/                line number gutter, search match highlighter, Markdown preview
 Services/AppSettings     preferences with change notification
 Services/SessionStore    session.json plus per-tab recovery buffers
 Services/TextFileIo      encoding and line-ending detection, atomic save, encodability probe
 Services/DocumentSearch  find and replace, plain and regex
 Services/TextTools       line and case transforms
+Services/Markdown        CommonMark + GitHub extensions parser for the preview
+Services/MarkdownLinks   what a preview link or image may point at, and what it may not
 Services/CommandLine     argument parsing, including the file:line form
 Services/FileAssociation shell registration for Open with and Default apps
 Services/ThemeManager    Fluent theme + palette swapping, Windows accent, theme watch

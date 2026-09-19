@@ -184,6 +184,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     public ICommand SettingsCommand { get; private set; } = null!;
     public ICommand ReopenClosedTabCommand { get; private set; } = null!;
     public ICommand TextToolCommand { get; private set; } = null!;
+    public ICommand TogglePreviewCommand { get; private set; } = null!;
+    public ICommand ShowEditorCommand { get; private set; } = null!;
+    public ICommand ShowPreviewCommand { get; private set; } = null!;
 
     private void BuildCommands()
     {
@@ -209,11 +212,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         });
         PrintCommand = new RelayCommand(PrintActive);
 
-        UndoCommand = new RelayCommand(() => ActiveTab?.Editor.Undo());
-        RedoCommand = new RelayCommand(() => ActiveTab?.Editor.Redo());
-        CutCommand = new RelayCommand(() => ActiveTab?.Editor.Cut());
-        CopyCommand = new RelayCommand(() => ActiveTab?.Editor.Copy());
-        PasteCommand = new RelayCommand(() => ActiveTab?.Editor.Paste());
+        // The preview is read-only: anything that would change the text waits for the editor.
+        UndoCommand = new RelayCommand(() => ActiveTab?.Editor.Undo(), CanEdit);
+        RedoCommand = new RelayCommand(() => ActiveTab?.Editor.Redo(), CanEdit);
+        CutCommand = new RelayCommand(() => ActiveTab?.Editor.Cut(), CanEdit);
+        CopyCommand = new RelayCommand(() =>
+        {
+            if (VisiblePreview is { } view) view.CopySelection();
+            else ActiveTab?.Editor.Copy();
+        });
+        PasteCommand = new RelayCommand(() => ActiveTab?.Editor.Paste(), CanEdit);
         DeleteCommand = new RelayCommand(() =>
         {
             var ed = ActiveTab?.Editor;
@@ -224,17 +232,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 ed.Select(ed.CaretIndex, 1);   // keeps the deletion on the undo stack
             }
             ed.SelectedText = "";
+        }, CanEdit);
+        SelectAllCommand = new RelayCommand(() =>
+        {
+            if (VisiblePreview is { } view) view.SelectAll();
+            else ActiveTab?.Editor.SelectAll();
         });
-        SelectAllCommand = new RelayCommand(() => ActiveTab?.Editor.SelectAll());
-        TimeDateCommand = new RelayCommand(InsertTimeDate);
+        TimeDateCommand = new RelayCommand(InsertTimeDate, CanEdit);
 
         FindCommand = new RelayCommand(() => ShowFindBar(replace: false));
-        ReplaceCommand = new RelayCommand(() => ShowFindBar(replace: true));
+        ReplaceCommand = new RelayCommand(() => { ShowEditor(); ShowFindBar(replace: true); });
         FindNextCommand = new RelayCommand(() => FindStep(up: false, fromCaret: true));
         FindPreviousCommand = new RelayCommand(() => FindStep(up: true, fromCaret: true));
-        ReplaceOneCommand = new RelayCommand(ReplaceOne);
-        ReplaceAllCommand = new RelayCommand(ReplaceAll);
-        GoToCommand = new RelayCommand(GoToLine);
+        ReplaceOneCommand = new RelayCommand(ReplaceOne, CanEdit);
+        ReplaceAllCommand = new RelayCommand(ReplaceAll, CanEdit);
+        GoToCommand = new RelayCommand(() => { ShowEditor(); GoToLine(); });
         // Guarded so Escape still reaches open menus and dialogs when the bar is hidden.
         EscapeCommand = new RelayCommand(HideFindBar, () => FindBar.Visibility == Visibility.Visible);
 
@@ -245,8 +257,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         PreviousTabCommand = new RelayCommand(() => CycleTab(-1));
         SettingsCommand = new RelayCommand(OpenSettings);
         ReopenClosedTabCommand = new RelayCommand(ReopenClosedTab, () => _closedTabs.Count > 0);
-        TextToolCommand = new RelayCommand(p => ApplyTextTool(p as string));
+        TextToolCommand = new RelayCommand(p => ApplyTextTool(p as string), _ => CanEdit());
+
+        TogglePreviewCommand = new RelayCommand(() => { if (ActiveTab is { } tab) SetPreview(tab, !tab.IsPreview); });
+        ShowEditorCommand = new RelayCommand(ShowEditor);
+        ShowPreviewCommand = new RelayCommand(() => { if (ActiveTab is { } tab) SetPreview(tab, true); });
     }
+
+    private bool CanEdit() => ActiveTab?.IsPreview != true;
 
     /// <summary>
     /// Shortcuts are matched during the tunnel, before the editor sees the key. TextBox
@@ -300,6 +318,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Bind(NextTabCommand, Key.Tab, ModifierKeys.Control);
         Bind(PreviousTabCommand, Key.Tab, ModifierKeys.Control | ModifierKeys.Shift);
         Bind(ReopenClosedTabCommand, Key.T, ModifierKeys.Control | ModifierKeys.Shift);
+        Bind(TogglePreviewCommand, Key.V, ModifierKeys.Control | ModifierKeys.Shift);
         Bind(EscapeCommand, Key.Escape);
     }
 
@@ -315,7 +334,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (_activeTab is not null)
             {
                 _activeTab.IsActive = false;
-                _activeTab.ScrollOffset = _activeTab.Editor.VerticalOffset;
+                RememberScroll(_activeTab);
             }
 
             _activeTab = value;
@@ -325,20 +344,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (_activeTab is not null)
             {
                 _activeTab.IsActive = true;
-                EditorHost.Content = _activeTab.Editor;
-                var tab = _activeTab;
-                Dispatcher.BeginInvoke(() =>
-                {
-                    // Switching again before this ran would otherwise attach the gutter and
-                    // a second adorner to an editor that is no longer on screen.
-                    if (!ReferenceEquals(_activeTab, tab)) return;
-
-                    tab.Editor.ScrollToVerticalOffset(tab.ScrollOffset);
-                    tab.Editor.Focus();
-                    Gutter.Attach(tab.Editor);
-                    AttachHighlighter(tab.Editor);
-                    RefreshHighlights();
-                }, DispatcherPriority.Loaded);
+                ShowSurface(_activeTab);
             }
             else
             {
@@ -350,8 +356,229 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
             OnPropertyChanged();
             OnPropertyChanged(nameof(WindowTitle));
+            OnViewModeChanged();
             UpdateStatus();
         }
+    }
+
+    /// <summary>Puts the tab's editor, or its formatted preview, in the document area.</summary>
+    private void ShowSurface(DocumentTab tab)
+    {
+        if (tab.IsPreview)
+        {
+            var view = EnsurePreview(tab);
+            EditorHost.Content = view;
+            Gutter.Visibility = Visibility.Collapsed;
+            Gutter.Attach(null);
+            view.ScrollToFraction(tab.PreviewScroll);
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!ReferenceEquals(_activeTab, tab) || !tab.IsPreview) return;
+                view.Focus();
+                RefreshHighlights();
+            }, DispatcherPriority.Loaded);
+            return;
+        }
+
+        EditorHost.Content = tab.Editor;
+        Gutter.Visibility = Settings.ShowLineNumbers ? Visibility.Visible : Visibility.Collapsed;
+        Dispatcher.BeginInvoke(() =>
+        {
+            // Switching again before this ran would otherwise attach the gutter and
+            // a second adorner to an editor that is no longer on screen.
+            if (!ReferenceEquals(_activeTab, tab) || tab.IsPreview) return;
+
+            tab.Editor.ScrollToVerticalOffset(tab.ScrollOffset);
+            tab.Editor.Focus();
+            Gutter.Attach(tab.Editor);
+            AttachHighlighter(tab.Editor);
+            RefreshHighlights();
+        }, DispatcherPriority.Loaded);
+    }
+
+    private static void RememberScroll(DocumentTab tab)
+    {
+        if (tab.IsPreview) tab.PreviewScroll = tab.Preview?.ScrollFraction ?? 0;
+        else tab.ScrollOffset = tab.Editor.VerticalOffset;
+    }
+
+    // ==================================================================== markdown preview
+
+    /// <summary>The active tab's preview, when that is what is on screen.</summary>
+    private MarkdownView? VisiblePreview => ActiveTab is { IsPreview: true } tab ? tab.Preview : null;
+
+    public bool IsPreviewActive
+    {
+        get => ActiveTab?.IsPreview == true;
+        set { if (ActiveTab is { } tab) SetPreview(tab, value); }
+    }
+
+    public bool IsEditActive => !IsPreviewActive;
+
+    /// <summary>The Edit / Preview switch shows for Markdown files, and for any tab already previewed.</summary>
+    public bool ShowViewSwitch => ActiveTab is { } tab && (tab.IsMarkdown || tab.IsPreview);
+
+    private void OnViewModeChanged()
+    {
+        OnPropertyChanged(nameof(IsPreviewActive));
+        OnPropertyChanged(nameof(IsEditActive));
+        OnPropertyChanged(nameof(ShowViewSwitch));
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    private void ShowEditor()
+    {
+        if (ActiveTab is { } tab) SetPreview(tab, false);
+    }
+
+    /// <summary>
+    /// Switches a tab between its source and its formatted view, keeping the reader at
+    /// the same point in the document. The two lay the same text out at very different
+    /// heights, so the position carries over as a fraction of the way down.
+    /// </summary>
+    private void SetPreview(DocumentTab tab, bool on)
+    {
+        if (tab.IsPreview == on) return;
+
+        bool shown = ReferenceEquals(tab, ActiveTab);
+        double fraction = on ? EditorScrollFraction(tab.Editor) : tab.Preview?.ScrollFraction ?? 0;
+
+        tab.IsPreview = on;
+        if (on)
+        {
+            tab.PreviewScroll = fraction;
+        }
+        else
+        {
+            var ed = tab.Editor;
+            tab.ScrollOffset = fraction * Math.Max(0, ed.ExtentHeight - ed.ViewportHeight);
+        }
+
+        if (shown)
+        {
+            DetachHighlighter();
+            if (on) ReplaceRow.Visibility = Visibility.Collapsed;
+            ShowSurface(tab);
+            if (FindBar.Visibility == Visibility.Visible) UpdateMatchCount();
+        }
+
+        OnViewModeChanged();
+        SchedulePersist();
+    }
+
+    private static double EditorScrollFraction(TextBox ed)
+    {
+        double scrollable = ed.ExtentHeight - ed.ViewportHeight;
+        return scrollable > 0 ? ed.VerticalOffset / scrollable : 0;
+    }
+
+    private MarkdownView EnsurePreview(DocumentTab tab)
+    {
+        var view = tab.Preview;
+        if (view is null)
+        {
+            view = new MarkdownView { ContextMenu = BuildPreviewContextMenu() };
+            view.LinkClicked += url => FollowLink(tab, url);
+            view.PreviewMouseWheel += Editor_PreviewMouseWheel;
+            view.AllowDrop = true;
+            view.PreviewDragOver += OnEditorDragOver;   // files dropped on the preview open, as on the editor
+            view.PreviewDrop += OnEditorDrop;
+            tab.Preview = view;
+        }
+
+        if (tab.PreviewStale)
+        {
+            view.Render(tab.Editor.Text, DocumentFolder(tab));
+            tab.PreviewStale = false;
+        }
+        view.SetZoom(_zoom);
+        return view;
+    }
+
+    /// <summary>Re-renders the preview on screen after its text changed, e.g. a reload from disk.</summary>
+    private void RefreshVisiblePreview()
+    {
+        if (ActiveTab is not { IsPreview: true, PreviewStale: true, Preview: { } view } tab) return;
+
+        double fraction = view.ScrollFraction;
+        EnsurePreview(tab);
+        view.ScrollToFraction(fraction);
+        if (FindBar.Visibility == Visibility.Visible) UpdateMatchCount();
+        Dispatcher.BeginInvoke(RefreshHighlights, DispatcherPriority.Loaded);
+    }
+
+    private static string? DocumentFolder(DocumentTab tab) =>
+        tab.FilePath is null ? null : Path.GetDirectoryName(tab.FilePath);
+
+    private void FollowLink(DocumentTab tab, string url)
+    {
+        var target = MarkdownLinks.Resolve(url, DocumentFolder(tab));
+        switch (target.Kind)
+        {
+            case LinkKind.Anchor:
+                tab.Preview?.ScrollToAnchor(target.Value);
+                break;
+
+            case LinkKind.Web:
+                ShellOpen(target.Value);
+                break;
+
+            case LinkKind.File:
+                OpenLinkedFile(target.Value, target.Fragment);
+                break;
+
+            default:
+                MessageBox.Show(
+                    $"This link does not open from the preview:\n\n{url}\n\n" +
+                    "Web addresses, files on this PC and headings in this document do. " +
+                    "Network paths and other kinds of link are left alone.",
+                    AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Text opens in a tab and folders open in Explorer. Anything binary is only shown in
+    /// Explorer: a link in a document must never be a way to run a program.
+    /// </summary>
+    private void OpenLinkedFile(string path, string? fragment)
+    {
+        if (Directory.Exists(path)) { ShowInExplorer(path, select: false); return; }
+
+        if (!File.Exists(path))
+        {
+            MessageBox.Show($"Cannot find {Path.GetFileName(path)}.\n\n{path}",
+                AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (TextFileIo.LooksBinary(path)) { ShowInExplorer(path, select: true); return; }
+
+        OpenFiles([path]);
+        if (fragment is not null) VisiblePreview?.ScrollToAnchor(fragment);
+    }
+
+    private static void ShellOpen(string url)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+    }
+
+    private static void ShowInExplorer(string path, bool select)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = select ? $"/select,\"{path}\"" : $"\"{path}\"",
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
     }
 
     public DocumentTab NewTab(bool activate, string? title = null)
@@ -375,6 +602,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (e.PropertyName is nameof(DocumentTab.Title) or nameof(DocumentTab.IsDirty) or nameof(DocumentTab.FilePath))
             OnPropertyChanged(nameof(WindowTitle));
+
+        // Saving as .md, or renaming away from it, shows or hides the Edit / Preview switch.
+        if (e.PropertyName is nameof(DocumentTab.IsMarkdown) && ReferenceEquals(sender, ActiveTab))
+            OnPropertyChanged(nameof(ShowViewSwitch));
     }
 
     private void WireEditor(DocumentTab tab)
@@ -398,6 +629,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             ScheduleStatus();
             SchedulePersist();
             Dispatcher.BeginInvoke(RefreshHighlights, DispatcherPriority.Loaded);
+            if (tab.IsPreview) Dispatcher.BeginInvoke(RefreshVisiblePreview, DispatcherPriority.Background);
         };
         ed.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => RefreshHighlights()));
         ed.PreviewMouseWheel += Editor_PreviewMouseWheel;
@@ -412,8 +644,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void ApplyGutterVisibility()
     {
-        Gutter.Visibility = Settings.ShowLineNumbers ? Visibility.Visible : Visibility.Collapsed;
-        if (Settings.ShowLineNumbers) Gutter.Attach(ActiveTab?.Editor);
+        bool show = Settings.ShowLineNumbers && CanEdit();   // the preview has no source lines to number
+        Gutter.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (show) Gutter.Attach(ActiveTab?.Editor);
         Gutter.Refresh();
     }
 
@@ -442,6 +675,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     /// </summary>
     private void RefreshHighlights()
     {
+        if (VisiblePreview is { } view)
+        {
+            string term = FindBar.Visibility == Visibility.Visible ? FindBox.Text : "";
+            if (term.Length > 0 && DocumentSearch.TryBuild(term, CurrentSearchOptions, out _) is null) term = "";
+            view.HighlightMatches(term, CurrentSearchOptions, all: Settings.HighlightAllMatches);
+            return;
+        }
+
         if (_highlightAdorner is null) return;
 
         var editor = ActiveTab?.Editor;
@@ -671,12 +912,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     // ==================================================================== file io
 
+    private const string FileDialogFilter =
+        "Text documents (*.txt)|*.txt|Markdown (*.md)|*.md;*.markdown;*.mdown;*.mkd;*.mkdn|All files (*.*)|*.*";
+
     private void OpenWithDialog()
     {
         var dlg = new OpenFileDialog
         {
             Title = "Open",
-            Filter = "Text documents (*.txt)|*.txt|All files (*.*)|*.*",
+            Filter = FileDialogFilter,
             Multiselect = true,
             CheckFileExists = true
         };
@@ -721,6 +965,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 target.FilePath = full;
                 target.Title = Path.GetFileName(full);
                 target.MarkSynchronized();
+                SetPreview(target, Settings.OpenMarkdownInPreview && Markdown.IsMarkdownFile(full));
                 last = target;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
@@ -884,9 +1129,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             var dlg = new SaveFileDialog
             {
                 Title = saveAs ? "Save as" : "Save",
-                Filter = "Text documents (*.txt)|*.txt|All files (*.*)|*.*",
+                Filter = FileDialogFilter,
+                FilterIndex = tab.IsMarkdown ? 2 : 1,
                 FileName = tab.HasFile ? Path.GetFileName(tab.FilePath!) : tab.Title,
-                DefaultExt = ".txt",
+                DefaultExt = tab.IsMarkdown ? ".md" : ".txt",
                 AddExtension = true
             };
             if (tab.HasFile)
@@ -1061,7 +1307,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void SetZoom(double value)
     {
         _zoom = Math.Clamp(Math.Round(value, 2), 0.2, 5.0);
-        foreach (var tab in Documents) tab.ApplyOptions(Settings, _zoom);
+        foreach (var tab in Documents)
+        {
+            tab.ApplyOptions(Settings, _zoom);
+            tab.Preview?.SetZoom(_zoom);
+        }
         Settings.Zoom = _zoom;
         Gutter.Refresh();
         RefreshHighlights();
@@ -1262,9 +1512,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         FindBar.Visibility = Visibility.Visible;
         ReplaceRow.Visibility = replace ? Visibility.Visible : Visibility.Collapsed;
 
-        var ed = ActiveTab?.Editor;
-        if (ed is not null && ed.SelectionLength > 0 && !ed.SelectedText.Contains('\n'))
-            FindBox.Text = ed.SelectedText;
+        string selected = VisiblePreview?.SelectedText ?? ActiveTab?.Editor.SelectedText ?? "";
+        if (selected.Length > 0 && !selected.Contains('\n')) FindBox.Text = selected;
 
         if (wasHidden) AnimateFindBarIn();
 
@@ -1289,7 +1538,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void HideFindBar()
     {
         FindBar.Visibility = Visibility.Collapsed;
-        ActiveTab?.Editor.Focus();
+        if (VisiblePreview is { } view)
+        {
+            RefreshHighlights();   // clears them, now that the bar is closed
+            view.Focus();
+        }
+        else ActiveTab?.Editor.Focus();
     }
 
     private void CloseFind_Click(object sender, RoutedEventArgs e) => HideFindBar();
@@ -1386,6 +1640,22 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
+        // The preview searches the text as it reads, without the Markdown punctuation.
+        if (VisiblePreview is { } view)
+        {
+            bool found = view.Find(pattern, options, up, fromCaret, WrapAround);
+            RefreshHighlights();
+            if (!found)
+            {
+                FindStatus.Text = "No results";
+                return;
+            }
+            if (!keepFocus) view.Focus();
+            Settings.RememberSearch(pattern);
+            UpdateMatchCount();
+            return;
+        }
+
         string text = ed.Text;
         int start = fromCaret
             ? (up ? ed.SelectionStart : ed.SelectionStart + Math.Max(1, ed.SelectionLength))
@@ -1420,7 +1690,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             return;
         }
 
-        int count = DocumentSearch.Count(ed.Text, pattern, options);
+        int count = VisiblePreview is { } view
+            ? view.CountMatches(pattern, options)
+            : DocumentSearch.Count(ed.Text, pattern, options);
         FindStatus.Text = count == 0 ? "No results" : count + (count == 1 ? " result" : " results");
     }
 
@@ -1428,7 +1700,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var ed = ActiveTab?.Editor;
         string pattern = FindBox.Text;
-        if (ed is null || pattern.Length == 0) return;
+        if (ed is null || pattern.Length == 0 || !CanEdit()) return;
         if (!EnsureWritable(ActiveTab!)) return;
 
         var options = CurrentSearchOptions;
@@ -1452,7 +1724,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var ed = ActiveTab?.Editor;
         string pattern = FindBox.Text;
-        if (ed is null || pattern.Length == 0) return;
+        if (ed is null || pattern.Length == 0 || !CanEdit()) return;
         if (!EnsureWritable(ActiveTab!)) return;
 
         var options = CurrentSearchOptions;
@@ -1500,6 +1772,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     /// <summary>Moves the caret to a 1-based line. Also used by the <c>file:42</c> argument.</summary>
     public void GoToLine(int target)
     {
+        ShowEditor();   // a line number means the source, also for file:42 on a Markdown file
         var ed = ActiveTab?.Editor;
         if (ed is null) return;
 
@@ -1573,14 +1846,19 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var dlg = new PrintDialog();
         if (prompt && dlg.ShowDialog() != true) return;
 
-        var doc = new FlowDocument(new Paragraph(new Run(tab.Editor.Text)))
-        {
-            FontFamily = tab.Editor.FontFamily,
-            FontSize = Settings.FontSize * 96.0 / 72.0,
-            PagePadding = new Thickness(48),
-            PageWidth = dlg.PrintableAreaWidth,
-            PageHeight = dlg.PrintableAreaHeight
-        };
+        // A previewed tab prints as it reads, in the light palette whatever the theme.
+        var doc = tab.IsPreview
+            ? MarkdownView.RenderForPaper(tab.Editor.Text, DocumentFolder(tab))
+            : new FlowDocument(new Paragraph(new Run(tab.Editor.Text)))
+            {
+                FontFamily = tab.Editor.FontFamily,
+                FontSize = Settings.FontSize * 96.0 / 72.0
+            };
+        doc.PagePadding = tab.IsPreview
+            ? new Thickness(48 + MarkdownDocumentBuilder.MarginMarkWidth, 48, 48, 48)   // room for the heading marks
+            : new Thickness(48);
+        doc.PageWidth = dlg.PrintableAreaWidth;
+        doc.PageHeight = dlg.PrintableAreaHeight;
         doc.ColumnWidth = doc.PageWidth;   // one column, never newspaper-style splits
 
         dlg.PrintDocument(((IDocumentPaginatorSource)doc).DocumentPaginator, tab.Title);
@@ -1608,6 +1886,22 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Add("Select all", SelectAllCommand, "Ctrl+A");
         Add("Find", FindCommand, "Ctrl+F");
         Add("Go to...", GoToCommand, "Ctrl+G");
+        return menu;
+    }
+
+    private ContextMenu BuildPreviewContextMenu()
+    {
+        var menu = new ContextMenu { Style = (Style)FindResource("AppContextMenuStyle") };
+
+        void Add(string header, ICommand command, string gesture) =>
+            menu.Items.Add(new MenuItem { Header = header, Command = command, InputGestureText = gesture });
+
+        Add("Copy", CopyCommand, "Ctrl+C");
+        Add("Select all", SelectAllCommand, "Ctrl+A");
+        Add("Find", FindCommand, "Ctrl+F");
+        menu.Items.Add(new Separator());
+        Add("Edit", ShowEditorCommand, "Ctrl+Shift+V");
+        Add("Print...", PrintCommand, "Ctrl+P");
         return menu;
     }
 
@@ -1655,17 +1949,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }, tab.HasFile);
         Add("Open containing folder", () =>
         {
-            if (tab.FilePath is null) return;
-            try
-            {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = "explorer.exe",
-                    Arguments = $"/select,\"{tab.FilePath}\"",
-                    UseShellExecute = true
-                });
-            }
-            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+            if (tab.FilePath is not null) ShowInExplorer(tab.FilePath, select: true);
         }, tab.HasFile);
 
         menu.IsOpen = true;
@@ -1845,6 +2129,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 RefreshHighlights();
                 break;
 
+            case nameof(AppSettings.OpenMarkdownInPreview):
+                break;    // applies to the next file opened
+
             case nameof(AppSettings.FindHistory):
                 return;   // written straight to disk below without touching the editors
 
@@ -1862,6 +2149,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void OnThemeChanged()
     {
         NativeMethods.SetDarkTitleBar(this, ThemeManager.IsDark);
+
+        // Previews bake their colours in when rendered, so each is redrawn in the new palette.
+        foreach (var tab in Documents) tab.PreviewStale = true;
+        RefreshVisiblePreview();
     }
 
     public bool IsThemeSystem
@@ -1925,7 +2216,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 EncodingName = tab.Encoding.Name,
                 LineEnding = tab.LineEnding,
                 CaretIndex = tab.Editor.CaretIndex,
-                ScrollOffset = ReferenceEquals(tab, ActiveTab) ? tab.Editor.VerticalOffset : tab.ScrollOffset
+                ScrollOffset = ReferenceEquals(tab, ActiveTab) && !tab.IsPreview ? tab.Editor.VerticalOffset : tab.ScrollOffset,
+                Preview = tab.IsPreview
             });
         }
 
@@ -1986,6 +2278,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             tab.ApplyOptions(Settings, _zoom);
             tab.Editor.CaretIndex = Math.Clamp(st.CaretIndex, 0, tab.Editor.Text.Length);
             tab.ScrollOffset = st.ScrollOffset;
+            tab.IsPreview = st.Preview;   // rendered when first shown, not during startup
             Documents.Add(tab);
         }
 

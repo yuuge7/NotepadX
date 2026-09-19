@@ -260,4 +260,29 @@ public static class TextFileIo
         LineEnding.Lf => "Unix (LF)",
         _ => "Macintosh (CR)"
     };
+
+    /// <summary>
+    /// A NUL byte near the start means a program, image or archive rather than text.
+    /// UTF-16 is full of NULs too, so a byte order mark vouches for it.
+    /// </summary>
+    public static bool LooksBinary(byte[] head)
+    {
+        if (head.Length >= 2 && (head[0] == 0xFF && head[1] == 0xFE || head[0] == 0xFE && head[1] == 0xFF)) return false;
+        return Array.IndexOf(head, (byte)0) >= 0;
+    }
+
+    public static bool LooksBinary(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var buffer = new byte[8192];
+            int read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            return LooksBinary(buffer[..read]);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 }

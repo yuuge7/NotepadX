@@ -32,6 +32,18 @@
     <SolidColorBrush x:Key="App.Tab.Hover"           Color="#0F000000" />
     <SolidColorBrush x:Key="App.Close.Hover"         Color="#C42B1C" />
 
+    <!-- Markdown preview -->
+    <SolidColorBrush x:Key="Md.CodeBackground"      Color="#F4F5F7" />
+    <SolidColorBrush x:Key="Md.CodeBorder"          Color="#E4E6EA" />
+    <SolidColorBrush x:Key="Md.QuoteBar"            Color="#D4D6DB" />
+    <SolidColorBrush x:Key="Md.Rule"                Color="#E3E3E3" />
+    <SolidColorBrush x:Key="Md.TableRule"           Color="#9A9A9A" />
+    <SolidColorBrush x:Key="Md.Note"                Color="#0969DA" />
+    <SolidColorBrush x:Key="Md.Tip"                 Color="#1A7F37" />
+    <SolidColorBrush x:Key="Md.Important"           Color="#8250DF" />
+    <SolidColorBrush x:Key="Md.Warning"             Color="#9A6700" />
+    <SolidColorBrush x:Key="Md.Caution"             Color="#CF222E" />
+
     <!-- Popup elevation -->
     <DropShadowEffect x:Key="App.PopupShadow" BlurRadius="18" ShadowDepth="4"
                       Direction="270" Color="#000000" Opacity="0.18" />
