@@ -93,6 +93,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // Polling on focus rather than watching the filesystem: it catches every case that
         // matters, costs one stat call, and cannot fire duplicate events off-thread.
         Activated += OnWindowActivated;
+        SizeChanged += (_, _) => Rendering.Adapt(this);
         LastActive ??= this;
     }
 
@@ -1438,12 +1439,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         string text = ed.Text;
         int caret = Math.Clamp(ed.CaretIndex, 0, text.Length);
 
-        int line = 1, lineStart = 0;
-        for (int i = 0; i < caret; i++)
-        {
-            if (text[i] == '\n') { line++; lineStart = i + 1; }
-        }
-        int col = caret - lineStart + 1;
+        var before = text.AsSpan(0, caret);
+        int line = before.Count('\n') + 1;
+        int col = caret - before.LastIndexOf('\n');
 
         StatusPosition = $"Ln {line}, Col {col}";
 
@@ -2298,9 +2296,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (tab.Discarded && !tab.HasFile) continue;
 
             // Unsaved edits that empty a file are edits too, so for a file even "" is kept.
-            string text = tab.Editor.Text;
-            bool keepBuffer = tab.HasFile ? tab.IsDirty : text.Length > 0;
-            if (keepBuffer) complete &= SessionStore.WriteBuffer(tab.Id, text);
+            bool keepBuffer = tab.HasFile ? tab.IsDirty : tab.Editor.Text.Length > 0;
+            if (keepBuffer) complete &= tab.WriteBuffer();
             else SessionStore.DeleteBuffer(tab.Id);
 
             sw.Tabs.Add(new SessionTab
@@ -2385,9 +2382,23 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             Documents.Add(tab);
         }
 
-        if (Documents.Count > 0)
-            ActiveTab = Documents[Math.Clamp(sw.ActiveIndex, 0, Documents.Count - 1)];
+        if (Documents.Count == 0) return;
+        var active = Documents[Math.Clamp(sw.ActiveIndex, 0, Documents.Count - 1)];
+        if (active.Editor.Text.Length < LargeTextLength)
+        {
+            ActiveTab = active;
+            return;
+        }
+
+        // Laying out a long text takes seconds, and the window would stay hidden for all of
+        // them. So it appears first. By then a file from the command line may be in front.
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (ActiveTab is null && Documents.Contains(active)) ActiveTab = active;
+        }, DispatcherPriority.Loaded);
     }
+
+    private const int LargeTextLength = 200_000;
 
     private void EnsureOnScreen()
     {

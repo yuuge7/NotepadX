@@ -7,23 +7,16 @@ namespace NotepadX;
 
 public partial class App : Application
 {
-    private SingleInstance? _instance;
+    /// <summary>Both are worked out in <see cref="Program"/>, before WPF is loaded.</summary>
+    internal CommandLineArgs Arguments { get; init; } = new();
+    internal SingleInstance? Instance { get; init; }
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         DispatcherUnhandledException += OnUnhandledException;
 
-        // The freshly downloaded version, started to put itself in place of the old one.
-        // Runs before settings, theme and session: none of that is this process's business.
-        if (UpdateInstaller.IsFinishRequest(e.Args))
-        {
-            UpdateInstaller.Finish(e.Args);
-            Shutdown();
-            return;
-        }
-
-        var parsed = CommandLine.Parse(e.Args);
+        var parsed = Arguments;
         var settings = AppSettings.Current;
 
         if (parsed.ShowHelp)
@@ -36,38 +29,18 @@ public partial class App : Application
 
         ThemeManager.Apply(settings.Theme);
 
-        if (parsed.Print && parsed.Files.Count > 0)
+        if (parsed.IsPrintRun)
         {
             PrintAndExit(parsed);
             return;
         }
 
-        _instance = new SingleInstance(AppPaths.IsPortable ? AppPaths.Root : null);
-
-        // There is only ever one process per session: it alone writes session.json and the
-        // recovery buffers. A second launch hands its files over, as new tabs or, with "Open
-        // in new window" or -n, as a new window of the running process.
-        if (!_instance.IsFirstInstance)
+        if (Instance is not null)
         {
-            var request = new InstanceRequest(
-                NewWindow: parsed.NewWindow || settings.OpenFilesIn == OpenFilesIn.NewWindow,
-                Files: parsed.Files.Select(CommandLine.ToAbsoluteArgument).ToList());
-
-            NativeMethods.AllowForegroundHandover();
-            if (_instance.HandOver(request))
-            {
-                Shutdown();
-                return;
-            }
-
-            // Either the other process was just closing and this one took over, or it belongs
-            // to an administrator and cannot be reached. In the second case this one runs
-            // alongside it and keeps its hands off the saved session.
+            OwnsSession = Instance.IsFirstInstance;
+            Instance.OnRequest = OnRequestedAsync;
+            Instance.StartServer();
         }
-
-        OwnsSession = _instance.IsFirstInstance;
-        _instance.OnRequest = OnRequestedAsync;
-        _instance.StartServer();
 
         MainWindow? window = null;
 
@@ -194,7 +167,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _instance?.Dispose();
+        Instance?.Dispose();
 
         // Last of all, once the session is written and another instance may start.
         try { AfterExit?.Invoke(); }

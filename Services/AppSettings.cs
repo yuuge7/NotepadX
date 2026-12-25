@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace NotepadX.Services;
 
@@ -85,12 +84,6 @@ public sealed class AppSettings : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
-    };
-
     private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {
         if (EqualityComparer<T>.Default.Equals(field, value)) return;
@@ -120,7 +113,7 @@ public sealed class AppSettings : INotifyPropertyChanged
     /// </summary>
     public static AppSettings Parse(string json)
     {
-        var s = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+        var s = JsonSerializer.Deserialize(json, SettingsJson.Default.AppSettings) ?? new AppSettings();
         var d = new AppSettings();
 
         if (string.IsNullOrWhiteSpace(s.FontFamily)) s.FontFamily = d.FontFamily;
@@ -167,7 +160,7 @@ public sealed class AppSettings : INotifyPropertyChanged
     {
         try
         {
-            AtomicFile.WriteAllText(AppPaths.SettingsFile, JsonSerializer.Serialize(this, JsonOptions));
+            AtomicFile.WriteAllText(AppPaths.SettingsFile, JsonSerializer.Serialize(this, SettingsJson.Default.AppSettings));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

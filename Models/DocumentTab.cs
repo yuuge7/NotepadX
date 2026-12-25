@@ -22,6 +22,7 @@ public sealed class DocumentTab : INotifyPropertyChanged
     private bool _isPreview;
     private TextEncodingInfo _encoding = TextFileIo.Utf8;
     private LineEnding _lineEnding = LineEnding.Crlf;
+    private bool _bufferWritten;
 
     public Guid Id { get; init; } = Guid.NewGuid();
 
@@ -73,6 +74,7 @@ public sealed class DocumentTab : INotifyPropertyChanged
         Editor.TextChanged += (_, _) =>
         {
             PreviewStale = true;
+            _bufferWritten = false;
             if (!Suppressed) IsDirty = true;
         };
     }
@@ -98,6 +100,16 @@ public sealed class DocumentTab : INotifyPropertyChanged
             e.DataObject.SetData(DataFormats.UnicodeText, windows);
             e.DataObject.SetData(DataFormats.Text, windows);
         });
+    }
+
+    /// <summary>
+    /// Keeps the text for recovery. The session is saved after every pause in typing, and
+    /// the tabs nobody touched since last time need not be written to disk again.
+    /// </summary>
+    public bool WriteBuffer()
+    {
+        if (_bufferWritten && File.Exists(AppPaths.BufferFor(Id))) return true;
+        return _bufferWritten = SessionStore.WriteBuffer(Id, Editor.Text);
     }
 
     /// <summary>What Enter does: one \n, in place of any selection, with the caret after it.</summary>

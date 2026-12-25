@@ -124,6 +124,54 @@ public class SettingsTests
     }
 }
 
+public class StoredFormatTests
+{
+    // The serialisers are generated. What earlier versions wrote has to stay readable, and
+    // what this one writes has to stay readable to them.
+
+    [Fact]
+    public void SettingsKeepTheirFormat()
+    {
+        string json = System.Text.Json.JsonSerializer.Serialize(
+            new AppSettings { Theme = AppTheme.Dark, OpenFilesIn = OpenFilesIn.NewWindow, FindHistory = ["a"] }, SettingsJson.Default.AppSettings);
+
+        Assert.Contains("\"Theme\": \"Dark\"", json);
+        Assert.Contains("\"OpenFilesIn\": \"NewWindow\"", json);
+        Assert.DoesNotContain("Current", json);
+
+        var back = AppSettings.Parse(json);
+        Assert.Equal(OpenFilesIn.NewWindow, back.OpenFilesIn);
+        Assert.Equal(["a"], back.FindHistory);
+    }
+
+    [Fact]
+    public void SessionsKeepTheirFormat()
+    {
+        const string written = """
+            {"Windows":[{"Tabs":[{"Id":"0f8fad5b-d9cb-469f-a165-70867728950e","FilePath":null,"Title":"T","HasUnsavedBuffer":true,
+            "EncodingName":"UTF-8","LineEnding":1,"CaretIndex":3,"ScrollOffset":1.5,"Preview":true}],"ActiveIndex":0,"Left":"NaN","Top":5,"Width":900,"Height":600,"Maximized":true}]}
+            """;
+
+        var window = Assert.Single(SessionStore.Parse(written)!.Windows);
+        var tab = Assert.Single(window.Tabs);
+        Assert.True(double.IsNaN(window.Left));
+        Assert.True(window.Maximized);
+        Assert.Equal((LineEnding.Lf, 3, 1.5, true), (tab.LineEnding, tab.CaretIndex, tab.ScrollOffset, tab.Preview));
+
+        string json = SessionStore.Serialize(new SessionState { Windows = { window } });
+        Assert.Contains("\"LineEnding\": 1", json);
+        Assert.Contains("\"Left\": \"NaN\"", json);
+    }
+
+    [Theory]
+    [InlineData(1040, 720, false)]
+    [InlineData(1920, 1040, false)]
+    [InlineData(2560, 1400, true)]
+    [InlineData(3840, 2100, true)]
+    public void OnlyLargeWindowsUseTheGraphicsCard(double width, double height, bool expected) =>
+        Assert.Equal(expected, Rendering.NeedsHardware(width, height));
+}
+
 public class InstanceTests
 {
     [Fact]

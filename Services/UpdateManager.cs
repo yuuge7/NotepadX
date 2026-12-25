@@ -19,7 +19,6 @@ public sealed class UpdateManager : INotifyPropertyChanged
     private static readonly TimeSpan CheckInterval = TimeSpan.FromDays(1);
     private static AppSettings Settings => AppSettings.Current;
 
-    private readonly Lazy<UpdateClient> _client = new(() => new UpdateClient());
     private DispatcherTimer? _timer;
     private CancellationTokenSource? _cts;
     private ReleaseInfo? _release;
@@ -101,7 +100,9 @@ public sealed class UpdateManager : INotifyPropertyChanged
 
         try
         {
-            var release = await _client.Value.GetLatestAsync(CancellationToken.None);
+            // Made for the occasion, so the network code does not linger for the rest of the day.
+            using var client = new UpdateClient();
+            var release = await client.GetLatestAsync(CancellationToken.None);
             Settings.LastUpdateCheckUtc = DateTime.UtcNow;
 
             bool newer = UpdateClient.IsNewer(release.Version, UpdateInstaller.CurrentVersion);
@@ -168,7 +169,8 @@ public sealed class UpdateManager : INotifyPropertyChanged
                 Notify();
             });
 
-            await _client.Value.DownloadAsync(release, asset, staged, progress, cts.Token);
+            using var client = new UpdateClient();
+            await client.DownloadAsync(release, asset, staged, progress, cts.Token);
             await Task.Run(() => UpdateInstaller.Verify(staged, kind, release.Version));
             cts.Token.ThrowIfCancellationRequested();
 

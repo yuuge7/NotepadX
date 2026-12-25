@@ -11,6 +11,7 @@ public sealed class CommandLineArgs
 {
     public List<FileRequest> Files { get; } = [];
     public bool Print { get; init; }
+    public bool IsPrintRun => Print && Files.Count > 0;
     public bool NewWindow { get; init; }
     public bool ShowHelp { get; init; }
     public List<string> Unknown { get; } = [];

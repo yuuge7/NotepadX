@@ -228,6 +228,7 @@ dotnet test tests\NotepadX.Tests\NotepadX.Tests.csproj
 .\build.ps1 -Arch arm64                  # Windows on ARM
 .\build.ps1 -Framework                   # 0.4 MB, needs the .NET 10 Desktop Runtime
 .\build.ps1 -Portable                    # adds the NotepadX.portable marker
+.\build.ps1 -Compress                    # smaller exe, slower start, more memory
 .\build.ps1 -Sign -Version 1.4           # signed and version-stamped, as CI does it
 
 .\packaging\build-msi.ps1 -Version 1.4   # the per-user MSI installer
@@ -238,19 +239,31 @@ dotnet test tests\NotepadX.Tests\NotepadX.Tests.csproj
 The app icon is generated rather than committed; `build.ps1` runs `tools\make-icon.ps1`
 when `Assets\app.ico` is missing.
 
-### On the 59 MB download
+### Startup, memory and download size
 
-WPF supports neither trimming nor NativeAOT, so single-file compression is the only size
-lever that exists. Measured on a Windows 10 desktop, six warm runs each:
+Measured on a Windows 10 desktop, medians of repeated warm starts:
 
-| Build | Size | First run | Warm start (median) |
-| --- | --- | --- | --- |
-| Self-contained, compressed | 58.7 MB | 3.6 s | 1.89 s |
-| Self-contained, uncompressed | 124.8 MB | 3.6 s | 1.66 s |
-| Framework-dependent | 0.4 MB | — | needs the runtime installed |
+| Build | Exe | Window ready | Processor time | Private memory |
+| --- | --- | --- | --- | --- |
+| v1.8 | 59 MB | 1.7 s | 3.2 s | 189 MB |
+| Now | 142 MB | 0.75 s | 1.2 s | 39 MB |
+| Now, with `-Compress` | 64 MB | 1.15 s | 1.6 s | 111 MB |
 
-Compression costs about 230 ms of warm start and saves 66 MB of download, so releases ship
-compressed. Rerun `packaging\measure-startup.ps1` on your own hardware before changing that.
+Opening another file while NotepadX is running takes 0.12 s instead of 0.71 s.
+
+Where that comes from, so it does not get lost again:
+
+- **The executable is not compressed.** A compressed one is unpacked into memory at every
+  start. The MSI and the portable zip are compressed files anyway, so only the bare `.exe`
+  is a bigger download. WPF supports neither trimming nor NativeAOT.
+- **Published code is compiled ahead of time**, JSON serialisers included.
+- **The processor draws the window** (`Services/Rendering`), which avoids loading Direct3D
+  and the graphics driver. Above roughly a full HD window it would no longer scroll
+  smoothly, so there the graphics card takes over, at its usual cost in memory.
+- **A second launch hands its files over before WPF is loaded** (`Program.cs`). Keep
+  anything that touches WPF out of that path.
+
+Rerun `packaging\measure-startup.ps1` before changing any of this.
 
 ---
 
@@ -277,7 +290,8 @@ the secrets are absent, so forks build and release fine without it.
 ### Project layout
 
 ```
-App.xaml.cs              startup, single instance, command line, session bootstrap
+Program.cs               entry point: command line and single instance, before WPF is loaded
+App.xaml.cs              theme, session bootstrap, requests from later launches, exit
 MainWindow.xaml(.cs)     title bar, tabs, menus, find bar, status bar, commands
 Models/DocumentTab       one tab; owns its TextBox so undo history survives tab switches
 Controls/                line number gutter, search match highlighter, Markdown preview
@@ -294,6 +308,7 @@ Services/UpdateClient    asks GitHub for the newest release, downloads and check
 Services/UpdateInstaller puts a new version in place, for the exe and for the MSI
 Services/UpdateManager   when to check, and the state the notice bar and Settings show
 Services/AtomicFile      writes the state files so a crash cannot leave half of one
+Services/Rendering       processor or graphics card, and the warm-up at startup
 Services/ThemeManager    Fluent theme + palette swapping, Windows accent, theme watch
 Services/SingleInstance  named-pipe handoff so a second launch becomes a tab
 Interop/NativeMethods    DWM and window-message plumbing

@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace NotepadX.Services;
 
@@ -45,12 +44,6 @@ public sealed class SessionState
 /// </summary>
 public static class SessionStore
 {
-    private static readonly JsonSerializerOptions Options = new()
-    {
-        WriteIndented = true,
-        // A window that was never shown has no position, and NaN is not valid plain JSON.
-        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
-    };
     private static readonly object Gate = new();
 
     public static SessionState Load()
@@ -78,13 +71,13 @@ public static class SessionStore
         return state;
     }
 
-    public static string Serialize(SessionState state) => JsonSerializer.Serialize(state, Options);
+    public static string Serialize(SessionState state) => JsonSerializer.Serialize(state, SessionJson.Default.SessionState);
 
     /// <summary>Null when the text is not a session at all. Anything merely odd in it is repaired.</summary>
     public static SessionState? Parse(string json)
     {
         SessionState? state;
-        try { state = JsonSerializer.Deserialize<SessionState>(json, Options); }
+        try { state = JsonSerializer.Deserialize(json, SessionJson.Default.SessionState); }
         catch (JsonException) { return null; }
         if (state is null) return null;
 
@@ -145,14 +138,19 @@ public static class SessionStore
             .ToList()
     };
 
-    /// <summary>False when the session could not be written.</summary>
+    private static string? _lastSaved;
+
+    /// <summary>False when the session could not be written. An unchanged one is not written again.</summary>
     public static bool Save(SessionState state)
     {
         lock (Gate)
         {
             try
             {
-                AtomicFile.WriteAllText(AppPaths.SessionFile, Serialize(state));
+                string json = Serialize(state);
+                if (json == _lastSaved && File.Exists(AppPaths.SessionFile)) return true;
+                AtomicFile.WriteAllText(AppPaths.SessionFile, json);
+                _lastSaved = json;
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

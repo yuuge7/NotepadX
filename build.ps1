@@ -4,6 +4,7 @@
 #   .\build.ps1                    -> single-file exe in .\dist\x64
 #   .\build.ps1 -Arch arm64        -> ARM64 build
 #   .\build.ps1 -Framework         -> small build that needs the .NET 10 Desktop Runtime
+#   .\build.ps1 -Compress          -> smaller exe that starts slower and uses more memory
 #   .\build.ps1 -Portable          -> also drops the marker that keeps data next to the exe
 #   .\build.ps1 -Sign              -> Authenticode-sign the result (see SIGNING-KEY.md)
 #   .\build.ps1 -Version 1.4       -> stamp a version into the binary
@@ -13,6 +14,7 @@ param(
     [ValidateSet('x64', 'x86', 'arm64')][string]$Arch = 'x64',
     [switch]$Framework,
     [switch]$Portable,
+    [switch]$Compress,
     [switch]$Sign,
     [string]$Version,
     [string]$PfxPath,
@@ -43,8 +45,9 @@ $publishArgs = @(
     '--nologo'
 )
 
-# Compression is only legal in a self-contained bundle.
-if (-not $Framework) { $publishArgs += '-p:EnableCompressionInSingleFile=true' }
+# Off by default: a compressed bundle is less than half the size, but has to be unpacked
+# into memory at every start. Compression is only legal in a self-contained bundle.
+if ($Compress -and -not $Framework) { $publishArgs += '-p:EnableCompressionInSingleFile=true' }
 
 if ($Version) {
     if ($Version -notmatch '^\d+\.\d+(\.\d+)?$') { throw "Version must look like 1.4 or 1.4.0, got '$Version'" }

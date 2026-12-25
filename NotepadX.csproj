@@ -22,6 +22,15 @@
     <Version>1.7.0</Version>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <InvariantGlobalization>false</InvariantGlobalization>
+    <StartupObject>NotepadX.Program</StartupObject>
+
+    <!-- Startup and footprint; packaging\measure-startup.ps1 shows what they are worth. -->
+    <!-- Published code is compiled ahead of time instead of at every start. -->
+    <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
+    <!-- Both buy long-running throughput with background work an editor never earns back. -->
+    <TieredPGO>false</TieredPGO>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <EventSourceSupport>false</EventSourceSupport>
   </PropertyGroup>
 
   <ItemGroup>
