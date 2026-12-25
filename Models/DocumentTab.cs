@@ -26,7 +26,54 @@ public sealed class DocumentTab : INotifyPropertyChanged
 
     public Guid Id { get; init; } = Guid.NewGuid();
 
-    public TextBox Editor { get; }
+    private TextBox? _editor;
+    private Action? _load;
+    private int _restoredCaret;
+
+    /// <summary>Asking for the editor of a restored tab nobody has looked at yet loads its file.</summary>
+    /// <exception cref="IOException">The file could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">The file could not be read.</exception>
+    public TextBox Editor
+    {
+        get
+        {
+            Load();
+            return _editor ??= CreateEditor();
+        }
+    }
+
+    /// <summary>False for a restored tab whose file has not been read yet.</summary>
+    public bool IsLoaded => _load is null;
+
+    /// <summary>
+    /// An editor costs close to a megabyte plus its text, so a session with many files open
+    /// only pays for the ones that are looked at. <see cref="FilePath"/> has to be set first.
+    /// </summary>
+    public void LoadWhenNeeded(int caret, Action load)
+    {
+        _restoredCaret = caret;
+        _load = load;
+    }
+
+    /// <summary>Does nothing when already loaded. A failure leaves the tab as it was.</summary>
+    public void Load()
+    {
+        if (_load is not { } load) return;
+
+        _load = null;   // the callback uses the editor itself
+        try
+        {
+            load();
+            Editor.CaretIndex = Math.Clamp(_restoredCaret, 0, Editor.Text.Length);
+        }
+        catch
+        {
+            _load = load;
+            throw;
+        }
+    }
+
+    public int CaretIndex => IsLoaded ? Editor.CaretIndex : _restoredCaret;
 
     /// <summary>Remembered while the tab is not the one shown in the editor host.</summary>
     public double ScrollOffset { get; set; }
@@ -53,9 +100,9 @@ public sealed class DocumentTab : INotifyPropertyChanged
     /// <summary>How far down the preview was read, as a fraction, while another tab is shown.</summary>
     public double PreviewScroll { get; set; }
 
-    public DocumentTab()
+    private TextBox CreateEditor()
     {
-        Editor = new TextBox
+        var editor = new TextBox
         {
             AcceptsReturn = true,
             AcceptsTab = true,
@@ -69,14 +116,15 @@ public sealed class DocumentTab : INotifyPropertyChanged
             SpellCheck = { IsEnabled = false },
             Tag = this
         };
-        Editor.IsInactiveSelectionHighlightEnabled = true;
-        KeepLineBreaksUniform(Editor);
-        Editor.TextChanged += (_, _) =>
+        editor.IsInactiveSelectionHighlightEnabled = true;
+        KeepLineBreaksUniform(editor);
+        editor.TextChanged += (_, _) =>
         {
             PreviewStale = true;
             _bufferWritten = false;
             if (!Suppressed) IsDirty = true;
         };
+        return editor;
     }
 
     /// <summary>
@@ -240,7 +288,7 @@ public sealed class DocumentTab : INotifyPropertyChanged
     /// <summary>True when the file changed underneath us since <see cref="MarkSynchronized"/>.</summary>
     public bool HasChangedOnDisk()
     {
-        if (FilePath is null) return false;
+        if (FilePath is null || !IsLoaded) return false;   // reading it later gets the current version
         try
         {
             var info = new FileInfo(FilePath);
@@ -292,6 +340,8 @@ public sealed class DocumentTab : INotifyPropertyChanged
 
     public void ApplyOptions(AppSettings s, double zoom)
     {
+        if (!IsLoaded) return;   // done along with loading
+
         Editor.FontFamily = SafeFont(s.FontFamily);
         Editor.FontSize = Math.Max(1, s.FontSize * 96.0 / 72.0 * zoom);
         Editor.FontWeight = s.FontBold ? FontWeights.Bold : FontWeights.Normal;

@@ -91,6 +91,97 @@
             </DataTemplate.Triggers>
         </DataTemplate>
 
+
+        <!-- ============ the menus, see FillMenus ============ -->
+        <x:Array x:Key="FileMenu" Type="{x:Type Control}">
+            <MenuItem Header="New tab" InputGestureText="Ctrl+N" Command="{Binding NewTabCommand}" />
+            <MenuItem Header="New window" InputGestureText="Ctrl+Shift+N" Command="{Binding NewWindowCommand}" />
+            <MenuItem Header="Open..." InputGestureText="Ctrl+O" Command="{Binding OpenCommand}" />
+            <Separator />
+            <MenuItem Header="Save" InputGestureText="Ctrl+S" Command="{Binding SaveCommand}" />
+            <MenuItem Header="Save as..." InputGestureText="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
+            <MenuItem Header="Save all" InputGestureText="Ctrl+Alt+S" Command="{Binding SaveAllCommand}" />
+            <Separator />
+            <MenuItem Header="Print..." InputGestureText="Ctrl+P" Command="{Binding PrintCommand}" />
+            <Separator />
+            <MenuItem Header="Close tab" InputGestureText="Ctrl+W" Command="{Binding CloseTabCommand}" />
+            <MenuItem Header="Reopen closed tab" InputGestureText="Ctrl+Shift+T" Command="{Binding ReopenClosedTabCommand}" />
+            <MenuItem Header="Close window" InputGestureText="Ctrl+Shift+W" Command="{Binding CloseWindowCommand}" />
+            <MenuItem Header="Exit" Command="{Binding ExitCommand}" />
+        </x:Array>
+
+        <x:Array x:Key="EditMenu" Type="{x:Type Control}">
+            <MenuItem Header="Undo" InputGestureText="Ctrl+Z" Command="{Binding UndoCommand}" />
+            <MenuItem Header="Redo" InputGestureText="Ctrl+Y" Command="{Binding RedoCommand}" />
+            <Separator />
+            <MenuItem Header="Cut" InputGestureText="Ctrl+X" Command="{Binding CutCommand}" />
+            <MenuItem Header="Copy" InputGestureText="Ctrl+C" Command="{Binding CopyCommand}" />
+            <MenuItem Header="Paste" InputGestureText="Ctrl+V" Command="{Binding PasteCommand}" />
+            <MenuItem Header="Delete" InputGestureText="Del" Command="{Binding DeleteCommand}" />
+            <Separator />
+            <MenuItem Header="Find" InputGestureText="Ctrl+F" Command="{Binding FindCommand}" />
+            <MenuItem Header="Find next" InputGestureText="F3" Command="{Binding FindNextCommand}" />
+            <MenuItem Header="Find previous" InputGestureText="Shift+F3" Command="{Binding FindPreviousCommand}" />
+            <MenuItem Header="Replace" InputGestureText="Ctrl+H" Command="{Binding ReplaceCommand}" />
+            <MenuItem Header="Go to..." InputGestureText="Ctrl+G" Command="{Binding GoToCommand}" />
+            <Separator />
+            <MenuItem Header="Select all" InputGestureText="Ctrl+A" Command="{Binding SelectAllCommand}" />
+            <MenuItem Header="Time/Date" InputGestureText="F5" Command="{Binding TimeDateCommand}" />
+            <Separator />
+            <MenuItem Header="Text tools">
+                <MenuItem Header="Sort lines A to Z" Command="{Binding TextToolCommand}" CommandParameter="sort" />
+                <MenuItem Header="Sort lines Z to A" Command="{Binding TextToolCommand}" CommandParameter="sortdesc" />
+                <MenuItem Header="Reverse line order" Command="{Binding TextToolCommand}" CommandParameter="reverse" />
+                <Separator />
+                <MenuItem Header="Remove duplicate lines" Command="{Binding TextToolCommand}" CommandParameter="dedupe" />
+                <MenuItem Header="Remove empty lines" Command="{Binding TextToolCommand}" CommandParameter="noempty" />
+                <MenuItem Header="Trim trailing whitespace" Command="{Binding TextToolCommand}" CommandParameter="trim" />
+                <MenuItem Header="Join lines" Command="{Binding TextToolCommand}" CommandParameter="join" />
+                <Separator />
+                <MenuItem Header="UPPERCASE" Command="{Binding TextToolCommand}" CommandParameter="upper" />
+                <MenuItem Header="lowercase" Command="{Binding TextToolCommand}" CommandParameter="lower" />
+                <MenuItem Header="Title Case" Command="{Binding TextToolCommand}" CommandParameter="title" />
+                <MenuItem Header="Invert case" Command="{Binding TextToolCommand}" CommandParameter="toggle" />
+                <Separator />
+                <MenuItem Header="Insert file path" Command="{Binding TextToolCommand}" CommandParameter="path" />
+            </MenuItem>
+        </x:Array>
+
+        <x:Array x:Key="ViewMenu" Type="{x:Type Control}">
+            <MenuItem Header="Zoom in" InputGestureText="Ctrl+Plus" Command="{Binding ZoomInCommand}" />
+            <MenuItem Header="Zoom out" InputGestureText="Ctrl+Minus" Command="{Binding ZoomOutCommand}" />
+            <MenuItem Header="Restore default zoom" InputGestureText="Ctrl+0" Command="{Binding ZoomResetCommand}" />
+            <Separator />
+            <MenuItem Header="Markdown preview" InputGestureText="Ctrl+Shift+V" IsCheckable="True"
+                      IsChecked="{Binding IsPreviewActive, Mode=TwoWay}" />
+            <Separator />
+            <MenuItem Header="Word wrap" IsCheckable="True"
+                      IsChecked="{Binding Settings.WordWrap, Mode=TwoWay}" />
+            <MenuItem Header="Line numbers" IsCheckable="True"
+                      IsChecked="{Binding Settings.ShowLineNumbers, Mode=TwoWay}" />
+            <MenuItem Header="Status bar" IsCheckable="True"
+                      IsChecked="{Binding Settings.ShowStatusBar, Mode=TwoWay}" />
+            <MenuItem Header="Word count in status bar" IsCheckable="True"
+                      IsChecked="{Binding Settings.ShowWordCount, Mode=TwoWay}" />
+            <MenuItem Header="Highlight all matches" IsCheckable="True"
+                      IsChecked="{Binding Settings.HighlightAllMatches, Mode=TwoWay}" />
+            <MenuItem Header="Spell check" IsCheckable="True"
+                      IsChecked="{Binding Settings.SpellCheck, Mode=TwoWay}" />
+            <Separator />
+            <MenuItem Header="Theme">
+                <MenuItem Header="Use system setting" IsCheckable="True" Tag="System"
+                          IsChecked="{Binding IsThemeSystem, Mode=TwoWay}" />
+                <MenuItem Header="Light" IsCheckable="True" Tag="Light"
+                          IsChecked="{Binding IsThemeLight, Mode=TwoWay}" />
+                <MenuItem Header="Dark" IsCheckable="True" Tag="Dark"
+                          IsChecked="{Binding IsThemeDark, Mode=TwoWay}" />
+            </MenuItem>
+        </x:Array>
+
+        <x:Array x:Key="HelpMenu" Type="{x:Type Control}">
+            <MenuItem Header="Check for updates" Command="{Binding Updates.CheckCommand}" />
+            <MenuItem Header="NotepadX on GitHub" Command="{Binding Updates.OpenRepositoryCommand}" />
+        </x:Array>
     </Window.Resources>
 
     <Border x:Name="RootBorder"
@@ -186,97 +277,13 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <Menu Grid.Column="0" Style="{StaticResource AppMenuStyle}" Margin="4,3" VerticalAlignment="Center">
-
-                    <MenuItem Header="_File" Style="{StaticResource TopMenuItemStyle}">
-                        <MenuItem Header="New tab" InputGestureText="Ctrl+N" Command="{Binding NewTabCommand}" />
-                        <MenuItem Header="New window" InputGestureText="Ctrl+Shift+N" Command="{Binding NewWindowCommand}" />
-                        <MenuItem Header="Open..." InputGestureText="Ctrl+O" Command="{Binding OpenCommand}" />
-                        <Separator />
-                        <MenuItem Header="Save" InputGestureText="Ctrl+S" Command="{Binding SaveCommand}" />
-                        <MenuItem Header="Save as..." InputGestureText="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
-                        <MenuItem Header="Save all" InputGestureText="Ctrl+Alt+S" Command="{Binding SaveAllCommand}" />
-                        <Separator />
-                        <MenuItem Header="Print..." InputGestureText="Ctrl+P" Command="{Binding PrintCommand}" />
-                        <Separator />
-                        <MenuItem Header="Close tab" InputGestureText="Ctrl+W" Command="{Binding CloseTabCommand}" />
-                        <MenuItem Header="Reopen closed tab" InputGestureText="Ctrl+Shift+T" Command="{Binding ReopenClosedTabCommand}" />
-                        <MenuItem Header="Close window" InputGestureText="Ctrl+Shift+W" Command="{Binding CloseWindowCommand}" />
-                        <MenuItem Header="Exit" Command="{Binding ExitCommand}" />
-                    </MenuItem>
-
-                    <MenuItem Header="_Edit" Style="{StaticResource TopMenuItemStyle}">
-                        <MenuItem Header="Undo" InputGestureText="Ctrl+Z" Command="{Binding UndoCommand}" />
-                        <MenuItem Header="Redo" InputGestureText="Ctrl+Y" Command="{Binding RedoCommand}" />
-                        <Separator />
-                        <MenuItem Header="Cut" InputGestureText="Ctrl+X" Command="{Binding CutCommand}" />
-                        <MenuItem Header="Copy" InputGestureText="Ctrl+C" Command="{Binding CopyCommand}" />
-                        <MenuItem Header="Paste" InputGestureText="Ctrl+V" Command="{Binding PasteCommand}" />
-                        <MenuItem Header="Delete" InputGestureText="Del" Command="{Binding DeleteCommand}" />
-                        <Separator />
-                        <MenuItem Header="Find" InputGestureText="Ctrl+F" Command="{Binding FindCommand}" />
-                        <MenuItem Header="Find next" InputGestureText="F3" Command="{Binding FindNextCommand}" />
-                        <MenuItem Header="Find previous" InputGestureText="Shift+F3" Command="{Binding FindPreviousCommand}" />
-                        <MenuItem Header="Replace" InputGestureText="Ctrl+H" Command="{Binding ReplaceCommand}" />
-                        <MenuItem Header="Go to..." InputGestureText="Ctrl+G" Command="{Binding GoToCommand}" />
-                        <Separator />
-                        <MenuItem Header="Select all" InputGestureText="Ctrl+A" Command="{Binding SelectAllCommand}" />
-                        <MenuItem Header="Time/Date" InputGestureText="F5" Command="{Binding TimeDateCommand}" />
-                        <Separator />
-                        <MenuItem Header="Text tools">
-                            <MenuItem Header="Sort lines A to Z" Command="{Binding TextToolCommand}" CommandParameter="sort" />
-                            <MenuItem Header="Sort lines Z to A" Command="{Binding TextToolCommand}" CommandParameter="sortdesc" />
-                            <MenuItem Header="Reverse line order" Command="{Binding TextToolCommand}" CommandParameter="reverse" />
-                            <Separator />
-                            <MenuItem Header="Remove duplicate lines" Command="{Binding TextToolCommand}" CommandParameter="dedupe" />
-                            <MenuItem Header="Remove empty lines" Command="{Binding TextToolCommand}" CommandParameter="noempty" />
-                            <MenuItem Header="Trim trailing whitespace" Command="{Binding TextToolCommand}" CommandParameter="trim" />
-                            <MenuItem Header="Join lines" Command="{Binding TextToolCommand}" CommandParameter="join" />
-                            <Separator />
-                            <MenuItem Header="UPPERCASE" Command="{Binding TextToolCommand}" CommandParameter="upper" />
-                            <MenuItem Header="lowercase" Command="{Binding TextToolCommand}" CommandParameter="lower" />
-                            <MenuItem Header="Title Case" Command="{Binding TextToolCommand}" CommandParameter="title" />
-                            <MenuItem Header="Invert case" Command="{Binding TextToolCommand}" CommandParameter="toggle" />
-                            <Separator />
-                            <MenuItem Header="Insert file path" Command="{Binding TextToolCommand}" CommandParameter="path" />
-                        </MenuItem>
-                    </MenuItem>
-
-                    <MenuItem Header="_View" Style="{StaticResource TopMenuItemStyle}">
-                        <MenuItem Header="Zoom in" InputGestureText="Ctrl+Plus" Command="{Binding ZoomInCommand}" />
-                        <MenuItem Header="Zoom out" InputGestureText="Ctrl+Minus" Command="{Binding ZoomOutCommand}" />
-                        <MenuItem Header="Restore default zoom" InputGestureText="Ctrl+0" Command="{Binding ZoomResetCommand}" />
-                        <Separator />
-                        <MenuItem Header="Markdown preview" InputGestureText="Ctrl+Shift+V" IsCheckable="True"
-                                  IsChecked="{Binding IsPreviewActive, Mode=TwoWay}" />
-                        <Separator />
-                        <MenuItem Header="Word wrap" IsCheckable="True"
-                                  IsChecked="{Binding Settings.WordWrap, Mode=TwoWay}" />
-                        <MenuItem Header="Line numbers" IsCheckable="True"
-                                  IsChecked="{Binding Settings.ShowLineNumbers, Mode=TwoWay}" />
-                        <MenuItem Header="Status bar" IsCheckable="True"
-                                  IsChecked="{Binding Settings.ShowStatusBar, Mode=TwoWay}" />
-                        <MenuItem Header="Word count in status bar" IsCheckable="True"
-                                  IsChecked="{Binding Settings.ShowWordCount, Mode=TwoWay}" />
-                        <MenuItem Header="Highlight all matches" IsCheckable="True"
-                                  IsChecked="{Binding Settings.HighlightAllMatches, Mode=TwoWay}" />
-                        <MenuItem Header="Spell check" IsCheckable="True"
-                                  IsChecked="{Binding Settings.SpellCheck, Mode=TwoWay}" />
-                        <Separator />
-                        <MenuItem Header="Theme">
-                            <MenuItem Header="Use system setting" IsCheckable="True" Tag="System"
-                                      IsChecked="{Binding IsThemeSystem, Mode=TwoWay}" />
-                            <MenuItem Header="Light" IsCheckable="True" Tag="Light"
-                                      IsChecked="{Binding IsThemeLight, Mode=TwoWay}" />
-                            <MenuItem Header="Dark" IsCheckable="True" Tag="Dark"
-                                      IsChecked="{Binding IsThemeDark, Mode=TwoWay}" />
-                        </MenuItem>
-                    </MenuItem>
-
-                    <MenuItem Header="_Help" Style="{StaticResource TopMenuItemStyle}">
-                        <MenuItem Header="Check for updates" Command="{Binding Updates.CheckCommand}" />
-                        <MenuItem Header="NotepadX on GitHub" Command="{Binding Updates.OpenRepositoryCommand}" />
-                    </MenuItem>
+                <!-- Each menu is filled from the array of that name when the bar is first used. -->
+                <Menu x:Name="MenuBar" Grid.Column="0" Style="{StaticResource AppMenuStyle}" Margin="4,3" VerticalAlignment="Center"
+                      MouseEnter="FillMenus" GotKeyboardFocus="FillMenus" MenuItem.SubmenuOpened="FillMenus">
+                    <MenuItem Header="_File" Style="{StaticResource TopMenuItemStyle}" Tag="FileMenu"><MenuItem /></MenuItem>
+                    <MenuItem Header="_Edit" Style="{StaticResource TopMenuItemStyle}" Tag="EditMenu"><MenuItem /></MenuItem>
+                    <MenuItem Header="_View" Style="{StaticResource TopMenuItemStyle}" Tag="ViewMenu"><MenuItem /></MenuItem>
+                    <MenuItem Header="_Help" Style="{StaticResource TopMenuItemStyle}" Tag="HelpMenu"><MenuItem /></MenuItem>
                 </Menu>
 
                 <!-- Edit / Preview: a recessed track with the current mode raised out of it.

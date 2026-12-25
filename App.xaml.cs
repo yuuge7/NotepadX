@@ -65,6 +65,8 @@ public partial class App : Application
 
         if (parsed.Files.Count > 0) window.OpenRequests(parsed.Files);
         MainWindow = window;
+        Rendering.Started();
+        SpareMemory.ReleaseSoon();
 
         if (OwnsSession)
         {

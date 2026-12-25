@@ -25,6 +25,7 @@ public sealed class MatchHighlightAdorner : Adorner
 
     public void SetHits(IReadOnlyList<SearchHit> hits)
     {
+        if (hits.Count == 0 && _hits.Count == 0) return;   // the usual case, on every scroll
         _hits = hits;
         InvalidateVisual();
     }

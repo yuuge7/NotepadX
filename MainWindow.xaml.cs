@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -72,7 +73,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _autosaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
         _autosaveTimer.Tick += (_, _) => { StopAutosave(); App.PersistSession(); };
 
-        _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+        _statusTimer = new DispatcherTimer { Interval = QuickStatus };
         _statusTimer.Tick += (_, _) => { _statusTimer.Stop(); UpdateStatus(); };
 
         Settings.PropertyChanged += OnSettingsChanged;
@@ -343,6 +344,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             if (ReferenceEquals(_activeTab, value)) return;
 
+            if (value is not null && !TryLoad(value, out string? problem))
+            {
+                DropUnreadable(value, problem);
+                return;
+            }
+
             if (_activeTab is not null)
             {
                 _activeTab.IsActive = false;
@@ -371,6 +378,42 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             OnViewModeChanged();
             UpdateStatus();
         }
+    }
+
+    /// <summary>Reads the file of a restored tab that has not been looked at yet.</summary>
+    private static bool TryLoad(DocumentTab tab, [NotNullWhen(false)] out string? problem)
+    {
+        try
+        {
+            tab.Load();
+            problem = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            problem = ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The file went away or got locked after the session was restored. An empty tab under
+    /// its name would invite saving over it, so the tab goes, as it would have at startup.
+    /// </summary>
+    private void DropUnreadable(DocumentTab tab, string problem)
+    {
+        int index = Documents.IndexOf(tab);
+        tab.PropertyChanged -= OnTabPropertyChanged;
+        Documents.Remove(tab);
+
+        if (_activeTab is null || !Documents.Contains(_activeTab))
+        {
+            if (Documents.Count == 0) NewTab(activate: true);
+            else ActiveTab = Documents[Math.Clamp(index, 0, Documents.Count - 1)];
+        }
+
+        MessageBox.Show($"Cannot open {tab.Title}:\n\n{problem}",
+            AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     /// <summary>Puts the tab's editor, or its formatted preview, in the document area.</summary>
@@ -402,7 +445,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
             tab.Editor.ScrollToVerticalOffset(tab.ScrollOffset);
             tab.Editor.Focus();
-            Gutter.Attach(tab.Editor);
+            if (Settings.ShowLineNumbers) Gutter.Attach(tab.Editor);
             AttachHighlighter(tab.Editor);
             RefreshHighlights();
         }, DispatcherPriority.Loaded);
@@ -632,14 +675,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         AutomationProperties.SetName(ed, "Document text");
 
-        ed.SelectionChanged += (_, _) => ScheduleStatus();
+        ed.SelectionChanged += (_, _) => ScheduleStatus(edited: false);
         // Highlights are recomputed after layout: right on TextChanged the editor cannot
         // yet report which lines are visible.
         ed.TextChanged += (_, _) =>
         {
-            ScheduleStatus();
+            ScheduleStatus(edited: true);
             SchedulePersist();
-            Dispatcher.BeginInvoke(RefreshHighlights, DispatcherPriority.Loaded);
+            if (FindBar.Visibility == Visibility.Visible)
+                Dispatcher.BeginInvoke(RefreshHighlights, DispatcherPriority.Loaded);
             if (tab.IsPreview) Dispatcher.BeginInvoke(RefreshVisiblePreview, DispatcherPriority.Background);
         };
         ed.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => RefreshHighlights()));
@@ -648,7 +692,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         ed.AllowDrop = true;
         ed.PreviewDragOver += OnEditorDragOver;
         ed.PreviewDrop += OnEditorDrop;
-        ed.ContextMenu = BuildEditorContextMenu();
+        ed.ContextMenu = _editorMenu;
+        ed.ContextMenuOpening += (_, _) => FillEditorContextMenu();
     }
 
     // ==================================================================== gutter & highlights
@@ -657,7 +702,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         bool show = Settings.ShowLineNumbers && CanEdit();   // the preview has no source lines to number
         Gutter.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (show) Gutter.Attach(ActiveTab?.Editor);
+        Gutter.Attach(show ? ActiveTab?.Editor : null);   // following an editor costs time at every key
         Gutter.Refresh();
     }
 
@@ -786,6 +831,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         tab.PropertyChanged -= OnTabPropertyChanged;
         Documents.Remove(tab);
         SessionStore.DeleteBuffer(tab.Id);
+        SpareMemory.ReleaseSoon();
 
         if (ReferenceEquals(ActiveTab, tab))
             ActiveTab = Documents.Count == 0 ? null : Documents[Math.Min(index, Documents.Count - 1)];
@@ -793,6 +839,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void RememberClosedTab(DocumentTab tab)
     {
+        if (!TryLoad(tab, out _)) return;   // unreadable, so there is nothing to bring back
+
         string text = tab.Editor.Text;
         if (!tab.HasFile && text.Length == 0) return;   // nothing worth bringing back
 
@@ -1036,6 +1084,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         if (last is not null) ActiveTab = last;
         SchedulePersist();
+        SpareMemory.ReleaseSoon();
         return last;
     }
 
@@ -1396,22 +1445,33 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     // ==================================================================== status bar
 
-    private void ScheduleStatus()
+    /// <summary>
+    /// Counting takes a copy of the whole text after every change to it. For a long one that
+    /// waits for a pause in the typing; moving the caret around stays immediate.
+    /// </summary>
+    private void ScheduleStatus(bool edited)
     {
+        _editedSinceStatus |= edited;
+        _statusTimer.Interval = _editedSinceStatus && _statusLength > LargeTextLength ? SlowStatus : QuickStatus;
         _statusTimer.Stop();
         _statusTimer.Start();
     }
 
+    private static readonly TimeSpan QuickStatus = TimeSpan.FromMilliseconds(40);
+    private static readonly TimeSpan SlowStatus = TimeSpan.FromMilliseconds(250);
+    private bool _editedSinceStatus;
+    private int _statusLength;
+
     public string StatusLeft
     {
         get => _statusLeft;
-        private set { _statusLeft = value; OnPropertyChanged(); }
+        private set { if (_statusLeft != value) { _statusLeft = value; OnPropertyChanged(); } }
     }
 
     public string StatusPosition
     {
         get => _statusPosition;
-        private set { _statusPosition = value; OnPropertyChanged(); }
+        private set { if (_statusPosition != value) { _statusPosition = value; OnPropertyChanged(); } }
     }
 
     public string StatusZoom => (int)Math.Round(_zoom * 100) + "%";
@@ -1438,6 +1498,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var ed = tab.Editor;
         string text = ed.Text;
         int caret = Math.Clamp(ed.CaretIndex, 0, text.Length);
+        _editedSinceStatus = false;
+        _statusLength = text.Length;
 
         var before = text.AsSpan(0, caret);
         int line = before.Count('\n') + 1;
@@ -1936,11 +1998,31 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         dlg.PrintDocument(((IDocumentPaginatorSource)doc).DocumentPaginator, tab.Title);
     }
 
-    // ==================================================================== context menus
+    // ==================================================================== menus
 
-    private ContextMenu BuildEditorContextMenu()
+    /// <summary>
+    /// The menus hold some sixty commands. Building them, and asking each after every key
+    /// whether it is available, can wait until someone reaches for the menu bar.
+    /// </summary>
+    private void FillMenus(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu { Style = (Style)FindResource("AppContextMenuStyle") };
+        foreach (var menu in MenuBar.Items.OfType<MenuItem>())
+        {
+            if (menu.Tag is not string key) continue;
+            menu.Tag = null;
+            foreach (var item in (Array)FindResource(key)) menu.Items.Add(item);
+            menu.Items.RemoveAt(0);   // the placeholder; last, as a menu without items cannot be open
+        }
+    }
+
+    /// <summary>One for all tabs, since its commands act on the active one. Filled when first opened.</summary>
+    private readonly ContextMenu _editorMenu = new();
+
+    private void FillEditorContextMenu()
+    {
+        var menu = _editorMenu;
+        if (menu.Items.Count > 0) return;
+        menu.Style = (Style)FindResource("AppContextMenuStyle");
 
         void Add(string header, ICommand command, string gesture = "")
         {
@@ -1958,7 +2040,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Add("Select all", SelectAllCommand, "Ctrl+A");
         Add("Find", FindCommand, "Ctrl+F");
         Add("Go to...", GoToCommand, "Ctrl+G");
-        return menu;
     }
 
     private ContextMenu BuildPreviewContextMenu()
@@ -2310,7 +2391,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 DiskLength = keepBuffer && tab.HasFile ? tab.DiskLength : null,
                 EncodingName = tab.Encoding.Name,
                 LineEnding = tab.LineEnding,
-                CaretIndex = tab.Editor.CaretIndex,
+                CaretIndex = tab.CaretIndex,
                 ScrollOffset = ReferenceEquals(tab, ActiveTab) && !tab.IsPreview ? tab.Editor.VerticalOffset : tab.ScrollOffset,
                 Preview = tab.IsPreview
             });
@@ -2335,13 +2416,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         foreach (var st in sw.Tabs)
         {
             var tab = new DocumentTab { Id = st.Id };
-            WireEditor(tab);
             tab.PropertyChanged += OnTabPropertyChanged;
             tab.Encoding = TextFileIo.ByName(st.EncodingName);
             tab.LineEnding = st.LineEnding;
             tab.Title = st.Title;
 
             string? buffer = st.HasUnsavedBuffer ? SessionStore.ReadBuffer(st.Id) : null;
+
+            if (buffer is not null || st.FilePath is null)
+            {
+                WireEditor(tab);
+                tab.ApplyOptions(Settings, _zoom);
+            }
 
             if (buffer is not null)
             {
@@ -2353,30 +2439,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     else tab.MarkSynchronized();   // written by an older build, which kept no stamp
                 }
                 tab.IsDirty = true;
-            }
-            else if (st.FilePath is not null && File.Exists(st.FilePath))
-            {
-                try
-                {
-                    var loaded = TextFileIo.Load(st.FilePath);
-                    tab.SetTextSilently(loaded.Text);
-                    tab.Encoding = loaded.Encoding;
-                    tab.LineEnding = loaded.LineEnding;
-                    tab.FilePath = st.FilePath;
-                    tab.MarkSynchronized();
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    continue;   // file went away or is locked; drop the tab rather than fail startup
-                }
+                tab.Editor.CaretIndex = Math.Clamp(st.CaretIndex, 0, tab.Editor.Text.Length);
             }
             else if (st.FilePath is not null)
             {
-                continue;       // saved file no longer exists and nothing unsaved to recover
+                // Gone, or locked: drop the tab rather than fail startup.
+                if (!TextFileIo.IsReadable(st.FilePath)) continue;
+
+                tab.FilePath = st.FilePath;
+                tab.MarkSynchronized();   // for the read-only flag
+                tab.LoadWhenNeeded(st.CaretIndex, () => LoadRestored(tab));
             }
 
-            tab.ApplyOptions(Settings, _zoom);
-            tab.Editor.CaretIndex = Math.Clamp(st.CaretIndex, 0, tab.Editor.Text.Length);
             tab.ScrollOffset = st.ScrollOffset;
             tab.IsPreview = st.Preview;   // rendered when first shown, not during startup
             Documents.Add(tab);
@@ -2384,7 +2458,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         if (Documents.Count == 0) return;
         var active = Documents[Math.Clamp(sw.ActiveIndex, 0, Documents.Count - 1)];
-        if (active.Editor.Text.Length < LargeTextLength)
+        if (!TryLoad(active, out _) || active.Editor.Text.Length < LargeTextLength)
         {
             ActiveTab = active;
             return;
@@ -2399,6 +2473,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     private const int LargeTextLength = 200_000;
+
+    private void LoadRestored(DocumentTab tab)
+    {
+        var loaded = TextFileIo.Load(tab.FilePath!);
+        WireEditor(tab);
+        tab.ApplyOptions(Settings, _zoom);
+        tab.SetTextSilently(loaded.Text);
+        tab.Encoding = loaded.Encoding;
+        tab.LineEnding = loaded.LineEnding;
+        tab.MarkSynchronized();
+        SpareMemory.ReleaseSoon();
+    }
 
     private void EnsureOnScreen()
     {

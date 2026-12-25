@@ -60,7 +60,7 @@ public sealed class UpdateManager : INotifyPropertyChanged
     public bool CanOpenPage => _state is UpdateState.Available or UpdateState.Failed;
     public bool CanDismiss => !IsDownloading;
     public string InstallLabel => _state == UpdateState.Failed ? "Try again"
-        : UpdateInstaller.Kind == InstallKind.Unsupported ? "Download"
+        : CanInstall && UpdateInstaller.Kind == InstallKind.Unsupported ? "Download"
         : "Update and restart";
 
     // ------------------------------------------------------------------------ checking

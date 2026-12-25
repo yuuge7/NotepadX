@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -26,10 +27,24 @@ public static class Rendering
     {
         RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
 
+        // Most of that time goes into Windows listing the graphics adapters, which WPF asks
+        // for even when it draws in software. It is quick once somebody has asked before, and
+        // this thread can ask without waiting for any part of WPF to load.
+        WarmUp(() =>
+        {
+            if (Direct3DCreate9Ex(D3DSdkVersion, out IntPtr direct3D) < 0) return;
+            WindowShown.Wait();
+            Marshal.Release(direct3D);
+        });
+
         WarmUp(() =>
         {
             using var source = new HwndSource(0, 0, 0, 0, 0, "NotepadX warm-up", IntPtr.Zero);
             source.RootVisual = new DrawingVisual();
+
+            // The engine shuts down with its last user, and would have to start all over
+            // again if the UI thread had not got as far as connecting to it yet.
+            WindowShown.Wait();
         });
 
         // The same goes for the text engine and the font cache.
@@ -40,6 +55,16 @@ public static class Rendering
                                       new Typeface(font), 12, Brushes.Black, 1).Width;
         });
     }
+
+    /// <summary>Called once the first window is up and the head start has served its purpose.</summary>
+    public static void Started() => WindowShown.Set();
+
+    private static readonly ManualResetEventSlim WindowShown = new();
+
+    private const uint D3DSdkVersion = 32;
+
+    [DllImport("d3d9.dll", ExactSpelling = true)]
+    private static extern int Direct3DCreate9Ex(uint sdkVersion, out IntPtr direct3D);
 
     /// <summary>Must not touch the application's resources, which the UI thread is loading.</summary>
     private static void WarmUp(Action action)

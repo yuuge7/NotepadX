@@ -113,20 +113,35 @@ public static class TextFileIo
         return new LoadedFile { Text = Normalize(raw), Encoding = enc, LineEnding = eol };
     }
 
+    public static bool IsReadable(string path)
+    {
+        try
+        {
+            using var stream = OpenShared(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static FileStream OpenShared(string path) => new(path, FileMode.Open, FileAccess.Read,
+        FileShare.ReadWrite | FileShare.Delete, bufferSize: 0, FileOptions.SequentialScan);
+
     /// <summary>
     /// Reads a file another program may still be writing. File.ReadAllBytes refuses to share
     /// with a writer, which makes every log that is currently in use impossible to open.
     /// </summary>
     public static byte[] ReadShared(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-            FileShare.ReadWrite | FileShare.Delete, bufferSize: 1 << 16, FileOptions.SequentialScan);
+        using var stream = OpenShared(path);
 
         if (stream.Length > Array.MaxLength) throw new IOException("The file is too large to open.");
 
         using var buffer = new MemoryStream((int)stream.Length);
         stream.CopyTo(buffer);
-        return buffer.ToArray();
+        return buffer.Length == buffer.Capacity ? buffer.GetBuffer() : buffer.ToArray();
     }
 
     public static void Save(string path, string text, TextEncodingInfo encoding, LineEnding eol)

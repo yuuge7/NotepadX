@@ -1,7 +1,9 @@
+using System.Buffers;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace NotepadX.Controls;
 
@@ -15,6 +17,17 @@ public sealed class LineNumberGutter : FrameworkElement
     private TextBox? _editor;
     private int _lineCount = 1;
     private bool _retryPending;
+
+    /// <summary>
+    /// False when the text holds one of the rare characters a TextBox also starts a new line
+    /// for, such as a form feed. Those do not count as lines anywhere else.
+    /// </summary>
+    private bool _onlyPlainBreaks;
+
+    private readonly DispatcherTimer _recount;
+    private readonly List<(int Line, int Row)> _rows = [];
+    private readonly Dictionary<int, FormattedText> _numbers = [];
+    private (Typeface Typeface, double Size, Brush Brush, double PixelsPerDip)? _numberLook;
 
     public static readonly DependencyProperty ForegroundProperty =
         DependencyProperty.Register(nameof(Foreground), typeof(Brush), typeof(LineNumberGutter),
@@ -50,6 +63,8 @@ public sealed class LineNumberGutter : FrameworkElement
     {
         IsHitTestVisible = false;
         SnapsToDevicePixels = true;
+        _recount = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        _recount.Tick += (_, _) => RecountLines();
     }
 
     public void Attach(TextBox? editor)
@@ -65,6 +80,8 @@ public sealed class LineNumberGutter : FrameworkElement
         }
 
         _editor = editor;
+        _recount.Stop();
+        _numbers.Clear();
 
         if (_editor is not null)
         {
@@ -89,9 +106,20 @@ public sealed class LineNumberGutter : FrameworkElement
 
     private void OnEditorTextChanged(object? sender, TextChangedEventArgs e)
     {
-        RecountLines();
-        Refresh();
+        // The total only decides how wide the gutter is, so while someone types it can wait.
+        if (e.Changes.Any(c => c.AddedLength > LargeChange || c.RemovedLength > LargeChange))
+        {
+            RecountLines();
+        }
+        else
+        {
+            _recount.Stop();
+            _recount.Start();
+        }
+        InvalidateVisual();
     }
+
+    private const int LargeChange = 200;
 
     private void OnEditorInvalidated(object? sender, EventArgs e) => InvalidateVisual();
 
@@ -99,15 +127,18 @@ public sealed class LineNumberGutter : FrameworkElement
 
     private void RecountLines()
     {
-        if (_editor is null) { _lineCount = 1; return; }
-
-        int count = 1;
-        string text = _editor.Text;
-        for (int i = 0; i < text.Length; i++)
-            if (text[i] == '\n') count++;
+        _recount.Stop();
+        var text = _editor is null ? "" : _editor.Text.AsSpan();
+        int count = text.Count('\n') + 1;
+        bool onlyPlainBreaks = !text.ContainsAny(OtherBreaks);
+        if (count == _lineCount && onlyPlainBreaks == _onlyPlainBreaks) return;
 
         _lineCount = count;
+        _onlyPlainBreaks = onlyPlainBreaks;
+        Refresh();
     }
+
+    private static readonly SearchValues<char> OtherBreaks = SearchValues.Create("\v\f\r\u0085\u2028\u2029");
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -148,46 +179,46 @@ public sealed class LineNumberGutter : FrameworkElement
         if (firstVisual >= visualLines) { ScheduleRetry(); return; }
         lastVisual = Math.Min(lastVisual, visualLines - 1);
 
-        string text = editor.Text;
-        int firstChar = CharacterIndexOfLine(editor, firstVisual);
-        if (firstChar < 0) { ScheduleRetry(); return; }
+        _rows.Clear();
+        int caretLine;
+        double top, lineHeight;
+        try
+        {
+            // Every line of a TextBox is as high as the others, and asking for a position
+            // makes it lay out that line again. So ask for two and work out the rest.
+            top = editor.GetRectFromCharacterIndex(editor.GetCharacterIndexFromLineIndex(firstVisual)).Top;
+            double bottom = editor.GetRectFromCharacterIndex(editor.GetCharacterIndexFromLineIndex(lastVisual)).Top;
+            if (!double.IsFinite(top) || !double.IsFinite(bottom)) { ScheduleRetry(); return; }
+            lineHeight = (bottom - top) / Math.Max(1, lastVisual - firstVisual);
 
-        // One O(n) pass to place the first visible line, then increment while walking down.
-        int logical = 1;
-        for (int i = 0; i < firstChar && i < text.Length; i++)
-            if (text[i] == '\n') logical++;
+            // Without wrapping the TextBox knows the numbers itself. Its text is better left
+            // alone, because after every change it can only be had as a fresh copy of it all.
+            caretLine = editor.TextWrapping == TextWrapping.NoWrap && _onlyPlainBreaks
+                ? FindRows(editor, firstVisual, lastVisual)
+                : FindRowsInText(editor, firstVisual, lastVisual);
+        }
+        catch (Exception)
+        {
+            // The layout moved under us mid-render.
+            ScheduleRetry();
+            return;
+        }
 
-        int caretLine = LogicalLineOf(text, editor.CaretIndex);
+        if (_rows.Count > 0 && _rows[^1].Line > _lineCount)
+        {
+            // Lines were added faster than they are counted. Make room for the numbers now.
+            _lineCount = _rows[^1].Line;
+            Dispatcher.BeginInvoke(InvalidateMeasure, DispatcherPriority.Loaded);
+        }
 
         dc.PushClip(new RectangleGeometry(new Rect(0, 0, width, ActualHeight)));
 
-        for (int visual = firstVisual; visual <= lastVisual; visual++)
+        foreach (var (line, row) in _rows)
         {
-            int charIndex = CharacterIndexOfLine(editor, visual);
-            if (charIndex < 0) break;
-
-            if (visual > firstVisual)
-            {
-                int previous = CharacterIndexOfLine(editor, visual - 1);
-                if (previous >= 0)
-                {
-                    for (int i = previous; i < charIndex && i < text.Length; i++)
-                        if (text[i] == '\n') logical++;
-                }
-            }
-
-            // A wrapped continuation does not start a logical line, so it gets no number.
-            bool startsLogicalLine = charIndex == 0 || (charIndex - 1 < text.Length && text[charIndex - 1] == '\n');
-            if (!startsLogicalLine) continue;
-
-            var rect = editor.GetRectFromCharacterIndex(charIndex);
-            if (rect.IsEmpty || double.IsInfinity(rect.Top)) continue;
-
-            bool current = logical == caretLine;
-            var formatted = BuildText(logical.ToString(CultureInfo.CurrentCulture),
-                current ? CurrentLineForeground : Foreground);
-
-            dc.DrawText(formatted, new Point(width - 10 - formatted.Width, rect.Top));
+            var formatted = line == caretLine
+                ? BuildText(line.ToString(CultureInfo.CurrentCulture), CurrentLineForeground)
+                : NumberText(line);
+            dc.DrawText(formatted, new Point(width - 10 - formatted.Width, top + row * lineHeight));
         }
 
         dc.Pop();
@@ -195,6 +226,37 @@ public sealed class LineNumberGutter : FrameworkElement
         var pen = new Pen(SeparatorBrush, 1);
         pen.Freeze();
         dc.DrawLine(pen, new Point(width - 0.5, 0), new Point(width - 0.5, ActualHeight));
+    }
+
+    /// <summary>
+    /// Lists the numbers to paint in <see cref="_rows"/>, each with how many visual lines it is
+    /// below the first visible one, and returns the number of the line the caret is on.
+    /// </summary>
+    private int FindRows(TextBox editor, int firstVisual, int lastVisual)
+    {
+        for (int visual = firstVisual; visual <= lastVisual; visual++)
+            _rows.Add((visual + 1, visual - firstVisual));
+
+        return editor.GetLineIndexFromCharacterIndex(editor.CaretIndex) + 1;
+    }
+
+    private int FindRowsInText(TextBox editor, int firstVisual, int lastVisual)
+    {
+        var text = editor.Text.AsSpan();
+        int logical = 1;
+        int counted = 0;
+
+        for (int visual = firstVisual; visual <= lastVisual; visual++)
+        {
+            int start = Math.Min(editor.GetCharacterIndexFromLineIndex(visual), text.Length);
+            logical += text[counted..start].Count('\n');
+            counted = start;
+
+            // A wrapped continuation does not start a logical line, so it gets no number.
+            if (start == 0 || text[start - 1] == '\n') _rows.Add((logical, visual - firstVisual));
+        }
+
+        return text[..Math.Min(editor.CaretIndex, text.Length)].Count('\n') + 1;
     }
 
     /// <summary>Visual line count, or 0 when the editor has no usable layout yet.</summary>
@@ -207,19 +269,6 @@ public sealed class LineNumberGutter : FrameworkElement
         catch (Exception)
         {
             return 0;
-        }
-    }
-
-    /// <summary>Returns -1 instead of throwing when the layout moves under us mid-render.</summary>
-    private static int CharacterIndexOfLine(TextBox editor, int line)
-    {
-        try
-        {
-            return editor.GetCharacterIndexFromLineIndex(line);
-        }
-        catch (Exception)
-        {
-            return -1;
         }
     }
 
@@ -237,32 +286,38 @@ public sealed class LineNumberGutter : FrameworkElement
         {
             _retryPending = false;
             InvalidateVisual();
-        }, System.Windows.Threading.DispatcherPriority.Loaded);
+        }, DispatcherPriority.Loaded);
     }
 
-    private static int LogicalLineOf(string text, int index)
+    /// <summary>
+    /// The visible numbers are nearly the same ones at every paint, and laying out text is
+    /// the expensive part of painting them.
+    /// </summary>
+    private FormattedText NumberText(int line)
     {
-        int line = 1;
-        int end = Math.Clamp(index, 0, text.Length);
-        for (int i = 0; i < end; i++)
-            if (text[i] == '\n') line++;
-        return line;
+        var look = (Typeface: EditorTypeface(), Size: _editor?.FontSize ?? 14, Brush: Foreground,
+                    VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        if (_numberLook != look || _numbers.Count > 1000)
+        {
+            _numbers.Clear();
+            _numberLook = look;
+        }
+
+        if (!_numbers.TryGetValue(line, out var formatted))
+            _numbers[line] = formatted = BuildText(line.ToString(CultureInfo.CurrentCulture), Foreground);
+        return formatted;
     }
 
-    private FormattedText BuildText(string value, Brush brush)
-    {
-        var editor = _editor;
-        var typeface = editor is null
-            ? new Typeface("Consolas")
-            : new Typeface(editor.FontFamily, editor.FontStyle, editor.FontWeight, editor.FontStretch);
+    private Typeface EditorTypeface() => _editor is null
+        ? new Typeface("Consolas")
+        : new Typeface(_editor.FontFamily, _editor.FontStyle, _editor.FontWeight, _editor.FontStretch);
 
-        return new FormattedText(
-            value,
-            CultureInfo.CurrentCulture,
-            FlowDirection.LeftToRight,
-            typeface,
-            editor?.FontSize ?? 14,
-            brush,
-            VisualTreeHelper.GetDpi(this).PixelsPerDip);
-    }
+    private FormattedText BuildText(string value, Brush brush) => new(
+        value,
+        CultureInfo.CurrentCulture,
+        FlowDirection.LeftToRight,
+        EditorTypeface(),
+        _editor?.FontSize ?? 14,
+        brush,
+        VisualTreeHelper.GetDpi(this).PixelsPerDip);
 }
