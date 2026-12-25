@@ -69,11 +69,43 @@ public sealed class DocumentTab : INotifyPropertyChanged
             Tag = this
         };
         Editor.IsInactiveSelectionHighlightEnabled = true;
+        KeepLineBreaksUniform(Editor);
         Editor.TextChanged += (_, _) =>
         {
             PreviewStale = true;
             if (!Suppressed) IsDirty = true;
         };
+    }
+
+    /// <summary>
+    /// Files are held with a bare \n, but a TextBox inserts \r\n for Enter and for pasted
+    /// text. The mix broke regular expressions: "$" did not match at the end of a typed
+    /// line, and "(.*)" captured the stray \r. Text copied out gets \r\n back, which is
+    /// what other Windows programs expect on the clipboard.
+    /// </summary>
+    private static void KeepLineBreaksUniform(TextBox editor)
+    {
+        DataObject.AddPastingHandler(editor, (_, e) =>
+        {
+            if (e.DataObject.GetData(DataFormats.UnicodeText, autoConvert: true) is string text && text.Contains('\r'))
+                e.DataObject = new DataObject(DataFormats.UnicodeText, TextFileIo.Normalize(text));
+        });
+
+        DataObject.AddCopyingHandler(editor, (_, e) =>
+        {
+            if (e.DataObject.GetData(DataFormats.UnicodeText, autoConvert: true) is not string text || !text.Contains('\n')) return;
+            string windows = TextFileIo.Denormalize(text, LineEnding.Crlf);
+            e.DataObject.SetData(DataFormats.UnicodeText, windows);
+            e.DataObject.SetData(DataFormats.Text, windows);
+        });
+    }
+
+    /// <summary>What Enter does: one \n, in place of any selection, with the caret after it.</summary>
+    public static void InsertLineBreak(TextBox editor, string indent = "")
+    {
+        editor.SelectedText = "\n" + indent;
+        editor.CaretIndex = editor.SelectionStart + editor.SelectionLength;
+        editor.SelectionLength = 0;
     }
 
     public string Title
@@ -95,6 +127,9 @@ public sealed class DocumentTab : INotifyPropertyChanged
     /// reports the class name, which is useless.
     /// </summary>
     public string AccessibleName => Title;
+
+    /// <summary>What a screen reader announces for the tab as a list item.</summary>
+    public override string ToString() => Title;
 
     public string AccessibleStatus =>
         (IsDirty ? "Unsaved changes. " : "") + (IsReadOnly ? "Read-only. " : "") + (IsPreview ? "Preview. " : "");
@@ -179,14 +214,26 @@ public sealed class DocumentTab : INotifyPropertyChanged
         }
     }
 
+    /// <summary>
+    /// Goes back to an earlier sync point, for unsaved text that was based on that version
+    /// of the file. The file may well have moved on since.
+    /// </summary>
+    public void RestoreSyncPoint(DateTime writeTimeUtc, long length)
+    {
+        MarkSynchronized();   // for the read-only flag
+        DiskWriteTimeUtc = writeTimeUtc;
+        DiskLength = length;
+    }
+
     /// <summary>True when the file changed underneath us since <see cref="MarkSynchronized"/>.</summary>
     public bool HasChangedOnDisk()
     {
-        if (FilePath is null || DiskLength < 0) return false;
+        if (FilePath is null) return false;
         try
         {
             var info = new FileInfo(FilePath);
             if (!info.Exists) return false;   // deletion is handled at save time instead
+            if (DiskLength < 0) return true;  // there was no file when this tab last looked
             return info.LastWriteTimeUtc != DiskWriteTimeUtc || info.Length != DiskLength;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

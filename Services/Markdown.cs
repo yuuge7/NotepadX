@@ -193,7 +193,7 @@ public static partial class Markdown
             if (s[i] == '&')
             {
                 var m = EntityRegex().Match(s, i);
-                if (m.Success && m.Index == i)
+                if (m.Success)
                 {
                     sb.Append(WebUtility.HtmlDecode(m.Value));
                     i += m.Length - 1;
@@ -205,7 +205,9 @@ public static partial class Markdown
         return sb.ToString();
     }
 
-    [GeneratedRegex("&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")]
+    // \G ties it to the position asked about. Unanchored, every stray & scanned the rest of
+    // the text, which froze the app on a line made of them.
+    [GeneratedRegex(@"\G&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")]
     private static partial Regex EntityRegex();
 
     // ======================================================================== blocks
@@ -695,6 +697,17 @@ public static partial class Markdown
     /// </summary>
     private sealed partial class InlineParser(Dictionary<string, LinkDefinition> definitions)
     {
+        /// <summary>CommonMark's limits on a link label and on parentheses inside a destination.</summary>
+        private const int MaxLabel = 999;
+        private const int MaxParens = 32;
+
+        /// <summary>
+        /// Emphasis nested deeper than this is left as typed. Nobody writes it, but a file made of
+        /// thousands of asterisks would otherwise build a tree deep enough to overflow the
+        /// stack of whatever walks it, and that ends the process instead of throwing.
+        /// </summary>
+        private const int MaxEmphasisDepth = 64;
+
         /// <summary>A run of * _ ~ or an opening bracket, still waiting to find its partner.</summary>
         private sealed class Delimiter
         {
@@ -829,7 +842,7 @@ public static partial class Markdown
                     case '&':
                     {
                         var m = EntityRegex().Match(s, i);
-                        if (m.Success && m.Index == i)
+                        if (m.Success)
                         {
                             text.Append(WebUtility.HtmlDecode(m.Value));
                             i += m.Length;
@@ -985,7 +998,7 @@ public static partial class Markdown
                     char c = s[p];
                     if (c == '\\' && p + 1 < s.Length) { p++; continue; }
                     if (char.IsWhiteSpace(c) || char.IsControl(c)) break;
-                    if (c == '(') depth++;
+                    if (c == '(') { if (++depth > MaxParens) return false; }
                     else if (c == ')') { if (depth == 0) break; depth--; }
                 }
                 url = s[start..p];
@@ -1022,6 +1035,7 @@ public static partial class Markdown
             title = null;
             end = i;
             string key = label;
+            if (label.Length > MaxLabel && !(i < s.Length && s[i] == '[')) return false;
 
             if (i < s.Length && s[i] == '[')
             {
@@ -1034,7 +1048,7 @@ public static partial class Markdown
                 }
             }
 
-            if (!definitions.TryGetValue(NormalizeLabel(key), out var def)) { end = i; return false; }
+            if (key.Length > MaxLabel || !definitions.TryGetValue(NormalizeLabel(key), out var def)) { end = i; return false; }
 
             url = def.Url;
             title = def.Title;
@@ -1051,15 +1065,16 @@ public static partial class Markdown
             string candidate = m.Value;
 
             // Trailing punctuation belongs to the sentence, not the address.
-            while (candidate.Length > 0)
+            int kept = candidate.Length;
+            int unmatched = candidate.Count(ch => ch == ')') - candidate.Count(ch => ch == '(');
+            while (kept > 0)
             {
-                char last = candidate[^1];
-                if (last is '?' or '!' or '.' or ',' or ':' or '*' or '_' or '~' or '\'' or '"' or ';')
-                    candidate = candidate[..^1];
-                else if (last == ')' && candidate.Count(ch => ch == ')') > candidate.Count(ch => ch == '('))
-                    candidate = candidate[..^1];
-                else break;
+                char last = candidate[kept - 1];
+                if (last == ')' && unmatched > 0) unmatched--;
+                else if (last is not ('?' or '!' or '.' or ',' or ':' or '*' or '_' or '~' or '\'' or '"' or ';')) break;
+                kept--;
             }
+            candidate = candidate[..kept];
 
             int hostStart = candidate.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? 0 : candidate.IndexOf("//", StringComparison.Ordinal) + 2;
             string host = candidate[hostStart..].Split('/', '?', '#')[0];
@@ -1141,58 +1156,106 @@ public static partial class Markdown
 
         // -------------------------------------------------------------------- emphasis
 
+        /// <summary>
+        /// Pairs up delimiter runs in one forward pass. Finished nodes collect in
+        /// <c>output</c>, and a closer only ever folds up the end of it, so the cost does not
+        /// grow with the square of the paragraph.
+        /// </summary>
         private static void ProcessEmphasis(List<object> nodes)
         {
-            for (int ci = 0; ci < nodes.Count; ci++)
+            var output = new List<object>(nodes.Count);
+            var depths = new Dictionary<object, int>(ReferenceEqualityComparer.Instance);
+
+            // Where the search for each kind of closer last came up empty: there is no point
+            // looking further back than that again.
+            var bottoms = new Dictionary<(char, int, bool), int>();
+
+            for (int i = 0; i < nodes.Count; i++)
             {
-                if (nodes[ci] is not Delimiter { CanClose: true, Symbol: '*' or '_' or '~' } closer || closer.Count == 0)
-                    continue;
-
-                int oi = -1;
-                for (int k = ci - 1; k >= 0; k--)
+                if (nodes[i] is not Delimiter { CanClose: true, Symbol: '*' or '_' or '~' } closer)
                 {
-                    if (nodes[k] is not Delimiter { CanOpen: true } o || o.Symbol != closer.Symbol || o.Count == 0) continue;
-
-                    if (closer.Symbol == '~')
-                    {
-                        if (o.Count != closer.Count) continue;
-                    }
-                    else if ((o.CanClose || closer.CanOpen) &&
-                             (o.Original + closer.Original) % 3 == 0 &&
-                             !(o.Original % 3 == 0 && closer.Original % 3 == 0))
-                    {
-                        continue;   // CommonMark's "rule of three"
-                    }
-
-                    oi = k;
-                    break;
+                    output.Add(nodes[i]);
+                    continue;
                 }
-                if (oi < 0) continue;
 
-                var opener = (Delimiter)nodes[oi];
-                int use = closer.Symbol == '~' ? closer.Count : opener.Count >= 2 && closer.Count >= 2 ? 2 : 1;
-                var style = closer.Symbol == '~' ? MdStyle.Strikethrough : use == 2 ? MdStyle.Strong : MdStyle.Emphasis;
+                while (closer.Count > 0)
+                {
+                    var kind = (closer.Symbol, closer.Symbol == '~' ? closer.Count : closer.Original % 3, closer.CanOpen);
+                    int oi = FindOpener(output, closer, bottoms.GetValueOrDefault(kind));
+                    if (oi < 0) { bottoms[kind] = output.Count; break; }
 
-                var inner = nodes.GetRange(oi + 1, ci - oi - 1);
-                nodes.RemoveRange(oi + 1, ci - oi - 1);
-                nodes.Insert(oi + 1, new MdStyled(style, Finish(inner)));
+                    var opener = (Delimiter)output[oi];
+                    int use = closer.Symbol == '~' ? closer.Count : opener.Count >= 2 && closer.Count >= 2 ? 2 : 1;
+                    var style = closer.Symbol == '~' ? MdStyle.Strikethrough : use == 2 ? MdStyle.Strong : MdStyle.Emphasis;
 
-                opener.Count -= use;
-                closer.Count -= use;
+                    var inner = output.GetRange(oi + 1, output.Count - oi - 1);
+                    int depth = 1;
+                    foreach (var node in inner)
+                        if (depths.TryGetValue(node, out int d)) depth = Math.Max(depth, d + 1);
 
-                int closerAt = oi + 2;
-                if (opener.Count == 0) { nodes.RemoveAt(oi); closerAt--; }
-                if (closer.Count == 0) nodes.RemoveAt(closerAt);
+                    if (depth > MaxEmphasisDepth)
+                    {
+                        // Whatever is left reads as typed.
+                        output.AddRange(nodes.GetRange(i, nodes.Count - i));
+                        nodes.Clear();
+                        nodes.AddRange(output);
+                        return;
+                    }
 
-                // Revisit the closer when it has characters left, otherwise move past it.
-                ci = closerAt - 1;
+                    opener.Count -= use;
+                    closer.Count -= use;
+
+                    int keep = opener.Count == 0 ? oi : oi + 1;
+                    output.RemoveRange(keep, output.Count - keep);
+
+                    // Whatever comes next lands from here on, so no search may stop short of it.
+                    foreach (var k in bottoms.Keys.ToList()) bottoms[k] = Math.Min(bottoms[k], keep);
+
+                    var styled = new MdStyled(style, Finish(inner));
+                    depths[styled] = depth;
+                    output.Add(styled);
+                }
+
+                if (closer.Count > 0) output.Add(closer);   // may still open something later
             }
+
+            nodes.Clear();
+            nodes.AddRange(output);
+        }
+
+        private static int FindOpener(List<object> output, Delimiter closer, int bottom)
+        {
+            for (int k = output.Count - 1; k >= bottom; k--)
+            {
+                if (output[k] is not Delimiter { CanOpen: true } o || o.Symbol != closer.Symbol || o.Count == 0) continue;
+
+                if (closer.Symbol == '~')
+                {
+                    if (o.Count != closer.Count) continue;
+                }
+                else if ((o.CanClose || closer.CanOpen) &&
+                         (o.Original + closer.Original) % 3 == 0 &&
+                         !(o.Original % 3 == 0 && closer.Original % 3 == 0))
+                {
+                    continue;   // CommonMark's "rule of three"
+                }
+                return k;
+            }
+            return -1;
         }
 
         /// <summary>Leftover delimiters become the literal text they were typed as.</summary>
         private static List<MdInline> Finish(List<object> nodes)
         {
             var result = new List<MdInline>();
+            var run = new StringBuilder();   // adjacent text is gathered here rather than joined piece by piece
+
+            void Flush()
+            {
+                if (run.Length > 0) result.Add(new MdText(run.ToString()));
+                run.Clear();
+            }
+
             foreach (var node in nodes)
             {
                 var inline = node switch
@@ -1203,11 +1266,11 @@ public static partial class Markdown
                 };
                 if (inline is null) continue;
 
-                if (inline is MdText t && result.Count > 0 && result[^1] is MdText prev)
-                    result[^1] = new MdText(prev.Text + t.Text);
-                else
-                    result.Add(inline);
+                if (inline is MdText t) { run.Append(t.Text); continue; }
+                Flush();
+                result.Add(inline);
             }
+            Flush();
             return result;
         }
     }

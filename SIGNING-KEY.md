@@ -6,7 +6,9 @@ does give every build a stable publisher identity, proves the binary was not mod
 you built it, and lets anyone verify a download really came from you.
 
 **The key is the identity of the app.** Replace it and every future release looks like it
-came from a different publisher.
+came from a different publisher. Installed copies update themselves only to builds signed with
+the same key, so a new key, or a release that went out unsigned, also cuts every existing
+user off from automatic updates: they have to download that version by hand.
 
 ---
 
@@ -128,4 +130,6 @@ Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Select-Object Subject, Not
 ```
 
 Signatures that were timestamped at signing time — the workflow and `build.ps1 -Sign` both
-timestamp — stay valid after the certificate expires. Only new signatures need a new key.
+timestamp — stay valid after the certificate expires. Only new signatures need a new
+certificate. Issue it for the **same key pair**: the app compares the key, not the certificate,
+so automatic updates keep working.

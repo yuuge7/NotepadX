@@ -107,6 +107,8 @@
                 <!-- menu bar -->
                 <RowDefinition Height="Auto" />
                 <!-- find / replace -->
+                <RowDefinition Height="Auto" />
+                <!-- update notice -->
                 <RowDefinition Height="*" />
                 <!-- editor -->
                 <RowDefinition Height="Auto" />
@@ -270,6 +272,11 @@
                                       IsChecked="{Binding IsThemeDark, Mode=TwoWay}" />
                         </MenuItem>
                     </MenuItem>
+
+                    <MenuItem Header="_Help" Style="{StaticResource TopMenuItemStyle}">
+                        <MenuItem Header="Check for updates" Command="{Binding Updates.CheckCommand}" />
+                        <MenuItem Header="NotepadX on GitHub" Command="{Binding Updates.OpenRepositoryCommand}" />
+                    </MenuItem>
                 </Menu>
 
                 <!-- Edit / Preview: a recessed track with the current mode raised out of it.
@@ -312,7 +319,7 @@
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal">
-                        <TextBox x:Name="FindBox" Width="300"
+                        <TextBox x:Name="FindBox" AutomationProperties.Name="Find" Width="300"
                                  Style="{StaticResource SearchBoxStyle}"
                                  Tag="{StaticResource Glyph.Search}"
                                  KeyDown="FindBox_KeyDown" TextChanged="FindBox_TextChanged" />
@@ -357,7 +364,7 @@
 
                     <StackPanel x:Name="ReplaceRow" Grid.Row="1" Grid.Column="0" Orientation="Horizontal"
                                 Margin="0,8,0,0" Visibility="Collapsed">
-                        <TextBox x:Name="ReplaceBox" Width="300"
+                        <TextBox x:Name="ReplaceBox" AutomationProperties.Name="Replace with" Width="300"
                                  Style="{StaticResource SearchBoxStyle}"
                                  Tag="{StaticResource Glyph.Replace}"
                                  KeyDown="ReplaceBox_KeyDown" />
@@ -369,8 +376,43 @@
                 </Grid>
             </Border>
 
+            <!-- ==================== UPDATE NOTICE ==================== -->
+            <!-- A strip rather than a dialog: it waits to be noticed and never takes the focus. -->
+            <Border Grid.Row="4" Background="{DynamicResource App.SurfaceElevated}"
+                    BorderBrush="{DynamicResource App.Border}" BorderThickness="0,0,0,1"
+                    Padding="14,8,12,8"
+                    Visibility="{Binding Updates.IsBarVisible, Converter={StaticResource BoolToVisibility}}">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Style="{StaticResource IconButtonStyle}"
+                            Content="{StaticResource Glyph.Close}" FontSize="10" Margin="8,0,0,0"
+                            ToolTip="Dismiss" AutomationProperties.Name="Dismiss update notice"
+                            Command="{Binding Updates.DismissCommand}"
+                            Visibility="{Binding Updates.CanDismiss, Converter={StaticResource BoolToVisibility}}" />
+                    <Button DockPanel.Dock="Right" Style="{StaticResource SubtleButtonStyle}" Margin="8,0,0,0"
+                            Content="Cancel" Command="{Binding Updates.CancelCommand}"
+                            Visibility="{Binding Updates.IsDownloading, Converter={StaticResource BoolToVisibility}}" />
+                    <Button DockPanel.Dock="Right" Style="{StaticResource AccentButtonStyle}" Margin="8,0,0,0"
+                            Content="{Binding Updates.InstallLabel}" Command="{Binding Updates.InstallCommand}"
+                            Visibility="{Binding Updates.CanInstall, Converter={StaticResource BoolToVisibility}}" />
+                    <Button DockPanel.Dock="Right" Style="{StaticResource SubtleButtonStyle}" Margin="8,0,0,0"
+                            Content="Skip this version" Command="{Binding Updates.SkipCommand}"
+                            Visibility="{Binding Updates.CanSkip, Converter={StaticResource BoolToVisibility}}" />
+                    <Button DockPanel.Dock="Right" Style="{StaticResource SubtleButtonStyle}" Margin="8,0,0,0"
+                            Content="Release page" Command="{Binding Updates.OpenPageCommand}"
+                            Visibility="{Binding Updates.CanOpenPage, Converter={StaticResource BoolToVisibility}}" />
+                    <ProgressBar DockPanel.Dock="Right" Width="160" Height="4" Margin="12,0,4,0" VerticalAlignment="Center"
+                                 Maximum="100" Value="{Binding Updates.Progress, Mode=OneWay}"
+                                 Foreground="{DynamicResource App.Accent}"
+                                 AutomationProperties.Name="Download progress"
+                                 Visibility="{Binding Updates.IsDownloading, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Text="{Binding Updates.Message}" VerticalAlignment="Center"
+                               TextWrapping="Wrap" Foreground="{DynamicResource App.Text}"
+                               AutomationProperties.LiveSetting="Polite" />
+                </DockPanel>
+            </Border>
+
             <!-- ==================== EDITOR ==================== -->
-            <Border Grid.Row="4" Background="{DynamicResource App.Surface}">
+            <Border Grid.Row="5" Background="{DynamicResource App.Surface}">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
@@ -385,7 +427,7 @@
             </Border>
 
             <!-- ==================== STATUS BAR ==================== -->
-            <Border x:Name="StatusBarRoot" Grid.Row="5" Height="28"
+            <Border x:Name="StatusBarRoot" Grid.Row="6" Height="28"
                     Background="{DynamicResource App.StatusBar}"
                     BorderBrush="{DynamicResource App.Divider}" BorderThickness="0,1,0,0">
                 <Grid>

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Threading;
+using NotepadX.Interop;
 using NotepadX.Services;
 
 namespace NotepadX;
@@ -8,11 +9,19 @@ public partial class App : Application
 {
     private SingleInstance? _instance;
 
-    public static SessionState Session { get; private set; } = new();
-
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        DispatcherUnhandledException += OnUnhandledException;
+
+        // The freshly downloaded version, started to put itself in place of the old one.
+        // Runs before settings, theme and session: none of that is this process's business.
+        if (UpdateInstaller.IsFinishRequest(e.Args))
+        {
+            UpdateInstaller.Finish(e.Args);
+            Shutdown();
+            return;
+        }
 
         var parsed = CommandLine.Parse(e.Args);
         var settings = AppSettings.Current;
@@ -26,7 +35,6 @@ public partial class App : Application
         }
 
         ThemeManager.Apply(settings.Theme);
-        DispatcherUnhandledException += OnUnhandledException;
 
         if (parsed.Print && parsed.Files.Count > 0)
         {
@@ -34,52 +42,46 @@ public partial class App : Application
             return;
         }
 
-        // Passed on verbatim so any ":line" suffix survives the hand-off.
-        var arguments = parsed.Files
-            .Select(f => f.Line is int line ? $"{f.Path}:{line}" : f.Path)
-            .ToArray();
+        _instance = new SingleInstance(AppPaths.IsPortable ? AppPaths.Root : null);
 
-        _instance = new SingleInstance();
-
-        // A second launch normally hands its files to the running window as new tabs,
-        // matching Windows 11 Notepad. "Open in new window" and -n opt out of that.
-        bool handOff = !_instance.IsFirstInstance
-                       && !parsed.NewWindow
-                       && settings.OpenFilesIn == OpenFilesIn.NewTab;
-
-        if (handOff)
+        // There is only ever one process per session: it alone writes session.json and the
+        // recovery buffers. A second launch hands its files over, as new tabs or, with "Open
+        // in new window" or -n, as a new window of the running process.
+        if (!_instance.IsFirstInstance)
         {
-            if (arguments.Length > 0 && _instance.SendToExisting(arguments))
+            var request = new InstanceRequest(
+                NewWindow: parsed.NewWindow || settings.OpenFilesIn == OpenFilesIn.NewWindow,
+                Files: parsed.Files.Select(CommandLine.ToAbsoluteArgument).ToList());
+
+            NativeMethods.AllowForegroundHandover();
+            if (_instance.HandOver(request))
             {
                 Shutdown();
                 return;
             }
-            if (arguments.Length == 0 && _instance.SendToExisting(new[] { "focus" }))
-            {
-                Shutdown();
-                return;
-            }
+
+            // Either the other process was just closing and this one took over, or it belongs
+            // to an administrator and cannot be reached. In the second case this one runs
+            // alongside it and keeps its hands off the saved session.
         }
 
-        _instance.FilesRequested += OnFilesRequested;
+        OwnsSession = _instance.IsFirstInstance;
+        _instance.OnRequest = OnRequestedAsync;
         _instance.StartServer();
-
-        Session = SessionStore.Load();
 
         MainWindow? window = null;
 
-        if (settings.SessionMode == SessionMode.ContinuePrevious && Session.Windows.Count > 0)
+        if (OwnsSession)
         {
-            foreach (var sw in Session.Windows)
+            var session = SessionStore.Load();
+            if (settings.SessionMode != SessionMode.ContinuePrevious) session = SessionStore.OnlyUnsaved(session);
+
+            foreach (var sw in session.Windows)
             {
                 var w = new MainWindow(sw);
                 window ??= w;
                 w.Show();
             }
-        }
-        else
-        {
-            SessionStore.PruneOrphanBuffers(new SessionState());
         }
 
         if (window is null)
@@ -90,6 +92,12 @@ public partial class App : Application
 
         if (parsed.Files.Count > 0) window.OpenRequests(parsed.Files);
         MainWindow = window;
+
+        if (OwnsSession)
+        {
+            UpdateInstaller.CleanUpAsync();
+            UpdateManager.Instance.StartAutomaticChecks();
+        }
     }
 
     /// <summary>
@@ -98,13 +106,23 @@ public partial class App : Application
     /// </summary>
     private void PrintAndExit(CommandLineArgs parsed)
     {
+        // Before anything is opened: a print run must not overwrite the saved session.
+        SuspendPersist = true;
+        SkipClosePrompts = true;
+
         var window = new MainWindow(null);
         try
         {
             foreach (var request in parsed.Files)
             {
-                window.OpenFiles([request.Path]);
-                window.PrintTab(window.ActiveTab, prompt: false);
+                if (!File.Exists(request.Path))
+                {
+                    MessageBox.Show($"Cannot find {request.Path}", "NotepadX", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    continue;
+                }
+
+                // Null when it could not be opened, which has already been reported.
+                if (window.OpenFiles([request.Path]) is { } tab) window.PrintTab(tab, prompt: false);
             }
         }
         catch (Exception ex)
@@ -114,17 +132,22 @@ public partial class App : Application
         }
         finally
         {
-            SuspendPersist = true;   // a print run must not overwrite the saved session
             window.Close();
             Shutdown();
         }
     }
 
-    private void OnFilesRequested(string[] files)
+    /// <summary>
+    /// Called from the pipe. False when the app is on its way out, so that the new process
+    /// opens the files itself instead of losing them.
+    /// </summary>
+    private async Task<bool> OnRequestedAsync(InstanceRequest request)
     {
-        Dispatcher.BeginInvoke(() =>
+        var handled = Dispatcher.InvokeAsync(() =>
         {
-            var target = Windows.OfType<MainWindow>().LastOrDefault();
+            if (SkipClosePrompts || Dispatcher.HasShutdownStarted) return false;
+
+            var target = request.NewWindow ? null : NotepadX.MainWindow.LastActive;
             if (target is null)
             {
                 target = new MainWindow(null);
@@ -135,13 +158,14 @@ public partial class App : Application
                 target.WindowState = WindowState.Normal;
             target.Activate();
 
-            var requests = files
-                .Where(f => f != "focus")
-                .Select(CommandLine.ParseFile)
-                .ToList();
+            if (request.Files.Count > 0)
+                target.OpenRequests(request.Files.Select(CommandLine.ParseFile).ToList());
+            return true;
+        }).Task;
 
-            if (requests.Count > 0) target.OpenRequests(requests);
-        });
+        // Opening can take a while, or stop at a question. The request is in good hands then.
+        if (await Task.WhenAny(handled, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false) != handled) return true;
+        return handled.IsCompletedSuccessfully && handled.Result;
     }
 
     private void OnUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
@@ -150,29 +174,110 @@ public partial class App : Application
             "NotepadX hit an unexpected error:\n\n" + e.Exception.Message,
             "NotepadX", MessageBoxButton.OK, MessageBoxImage.Warning);
         e.Handled = true;
+
+        // Failing before the first window appears would leave a process nobody can see or close.
+        if (!Windows.OfType<MainWindow>().Any()) Shutdown(1);
+    }
+
+    /// <summary>
+    /// Signing out or shutting down. Windows are about to be closed one after another, and
+    /// each would write a session without the ones before it, so the whole picture is saved
+    /// now and left alone. Nothing needs asking: the text comes back with the session.
+    /// </summary>
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        base.OnSessionEnding(e);
+        if (e.Cancel || !SessionIsRestored || !PersistSession()) return;
+        SuspendPersist = true;
+        SkipClosePrompts = true;
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
         _instance?.Dispose();
+
+        // Last of all, once the session is written and another instance may start.
+        try { AfterExit?.Invoke(); }
+        catch (Exception ex)
+        {
+            MessageBox.Show("The update could not be started:\n\n" + ex.Message,
+                "NotepadX", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
         base.OnExit(e);
     }
+
+    // ==================================================================== session
+
+    /// <summary>
+    /// False in a process running next to one it could not reach. Such a process neither
+    /// restores nor writes the session, so it has to ask before unsaved text is dropped.
+    /// </summary>
+    public static bool OwnsSession { get; private set; }
+
+    /// <summary>Whether text left unsaved now is there again at the next start.</summary>
+    public static bool SessionIsRestored =>
+        OwnsSession && AppSettings.Current.SessionMode == SessionMode.ContinuePrevious;
 
     /// <summary>
     /// Set right before a deliberate quit so the snapshot taken at that moment is not
     /// eroded as each window closes one after another.
     /// </summary>
-    public static bool SuspendPersist { get; set; }
+    public static bool SuspendPersist { get; private set; }
 
-    /// <summary>Rebuilds session.json from every open window. Called on any structural change.</summary>
-    public static void PersistSession()
+    /// <summary>Set once every question about unsaved text has been answered.</summary>
+    public static bool SkipClosePrompts { get; private set; }
+
+    /// <summary>Runs after the last window is gone and the session has been released.</summary>
+    private static Action? AfterExit { get; set; }
+
+    /// <summary>
+    /// Rebuilds session.json from every open window. Called on any structural change.
+    /// Returns false when not all of it could be written.
+    /// </summary>
+    public static bool PersistSession()
     {
-        if (Current is null || SuspendPersist) return;
-        var state = new SessionState();
-        foreach (var w in Current.Windows.OfType<MainWindow>())
-            state.Windows.Add(w.CaptureSession());
+        if (Current is null || SuspendPersist || !OwnsSession) return false;
 
-        SessionStore.Save(state);
-        SessionStore.PruneOrphanBuffers(state);
+        var state = new SessionState();
+        bool complete = true;
+        foreach (var w in Current.Windows.OfType<MainWindow>())
+            state.Windows.Add(w.CaptureSession(ref complete));
+
+        // Only drop old text once the session that no longer mentions it is safely down.
+        if (SessionStore.Save(state)) SessionStore.PruneOrphanBuffers(state);
+        else complete = false;
+        return complete;
+    }
+
+    /// <summary>
+    /// Closes every window. All questions are asked up front, so cancelling one leaves
+    /// everything exactly as it was. Returns false when the user cancelled.
+    /// </summary>
+    /// <param name="restarting">The app comes straight back, so text that will be restored is not asked about.</param>
+    /// <param name="afterExit">Runs once everything is closed.</param>
+    public static bool ExitAll(bool restarting = false, Action? afterExit = null)
+    {
+        var windows = Current.Windows.OfType<MainWindow>().ToList();
+
+        // The text must be known to be on disk, not just expected to be.
+        bool safe = SessionIsRestored && PersistSession();
+
+        if (!restarting || !safe)
+        {
+            var discarded = new List<Models.DocumentTab>();
+            foreach (var w in windows)
+            {
+                if (w.ConfirmClose(safe) is not { } tabs) return false;
+                discarded.AddRange(tabs);
+            }
+            NotepadX.MainWindow.Discard(discarded);
+        }
+
+        PersistSession();
+        SuspendPersist = true;
+        SkipClosePrompts = true;
+        AfterExit = afterExit;
+        foreach (var w in windows) w.Close();
+        return true;
     }
 }

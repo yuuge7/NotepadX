@@ -34,6 +34,9 @@ public sealed class AppSettings : INotifyPropertyChanged
     private bool _highlightMatches = true;
     private int _largeFileWarningMb = 20;
     private bool _openMarkdownInPreview = true;
+    private bool _checkForUpdates = true;
+    private string? _skippedVersion;
+    private DateTime? _lastUpdateCheckUtc;
     private List<string> _findHistory = new();
 
     public AppTheme Theme { get => _theme; set => Set(ref _theme, value); }
@@ -56,6 +59,13 @@ public sealed class AppSettings : INotifyPropertyChanged
     public bool HighlightAllMatches { get => _highlightMatches; set => Set(ref _highlightMatches, value); }
     public int LargeFileWarningMb { get => _largeFileWarningMb; set => Set(ref _largeFileWarningMb, value); }
     public bool OpenMarkdownInPreview { get => _openMarkdownInPreview; set => Set(ref _openMarkdownInPreview, value); }
+
+    /// <summary>Asks GitHub once a day whether there is a newer release. The only thing that uses the network.</summary>
+    public bool CheckForUpdates { get => _checkForUpdates; set => Set(ref _checkForUpdates, value); }
+    /// <summary>A release the user chose not to be told about again, e.g. "1.9".</summary>
+    public string? SkippedVersion { get => _skippedVersion; set => Set(ref _skippedVersion, value); }
+    public DateTime? LastUpdateCheckUtc { get => _lastUpdateCheckUtc; set => Set(ref _lastUpdateCheckUtc, value); }
+
     public List<string> FindHistory { get => _findHistory; set => Set(ref _findHistory, value ?? new()); }
 
     private const int FindHistoryLimit = 15;
@@ -94,9 +104,7 @@ public sealed class AppSettings : INotifyPropertyChanged
         {
             if (File.Exists(AppPaths.SettingsFile))
             {
-                var json = File.ReadAllText(AppPaths.SettingsFile);
-                var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
-                if (loaded is not null) return loaded;
+                return Parse(File.ReadAllText(AppPaths.SettingsFile));
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
@@ -106,14 +114,60 @@ public sealed class AppSettings : INotifyPropertyChanged
         return new AppSettings();
     }
 
+    /// <summary>
+    /// Reads settings and pulls anything out of range back in. The file can be edited by
+    /// hand, and a font size of 0 or a zoom of 1e9 would otherwise take the window down.
+    /// </summary>
+    public static AppSettings Parse(string json)
+    {
+        var s = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions) ?? new AppSettings();
+        var d = new AppSettings();
+
+        if (string.IsNullOrWhiteSpace(s.FontFamily)) s.FontFamily = d.FontFamily;
+        s.FontSize = double.IsFinite(s.FontSize) && s.FontSize > 0 ? Math.Clamp(s.FontSize, 4, 200) : d.FontSize;
+        s.Zoom = double.IsFinite(s.Zoom) && s.Zoom > 0 ? Math.Clamp(s.Zoom, 0.2, 5.0) : d.Zoom;
+        s.DefaultEncoding = TextFileIo.ByName(s.DefaultEncoding).Name;
+        s.DefaultLineEnding ??= d.DefaultLineEnding;
+        if (!Enum.IsDefined(s.Theme)) s.Theme = d.Theme;
+        if (!Enum.IsDefined(s.SessionMode)) s.SessionMode = d.SessionMode;
+        if (!Enum.IsDefined(s.OpenFilesIn)) s.OpenFilesIn = d.OpenFilesIn;
+        s.FindHistory = s.FindHistory.Where(t => !string.IsNullOrEmpty(t)).Take(FindHistoryLimit).ToList();
+        return s;
+    }
+
+    /// <summary>Puts every preference back to its default. What the user did, such as searches, stays.</summary>
+    public void Reset()
+    {
+        var d = new AppSettings();
+        Theme = d.Theme;
+        FontFamily = d.FontFamily;
+        FontSize = d.FontSize;
+        FontBold = d.FontBold;
+        FontItalic = d.FontItalic;
+        WordWrap = d.WordWrap;
+        ShowStatusBar = d.ShowStatusBar;
+        SpellCheck = d.SpellCheck;
+        AutoIndent = d.AutoIndent;
+        SessionMode = d.SessionMode;
+        AskToSaveOnClose = d.AskToSaveOnClose;
+        OpenFilesIn = d.OpenFilesIn;
+        DefaultEncoding = d.DefaultEncoding;
+        DefaultLineEnding = d.DefaultLineEnding;
+        Zoom = d.Zoom;
+        ShowLineNumbers = d.ShowLineNumbers;
+        ShowWordCount = d.ShowWordCount;
+        HighlightAllMatches = d.HighlightAllMatches;
+        LargeFileWarningMb = d.LargeFileWarningMb;
+        OpenMarkdownInPreview = d.OpenMarkdownInPreview;
+        CheckForUpdates = d.CheckForUpdates;
+        SkippedVersion = d.SkippedVersion;
+    }
+
     public void Save()
     {
         try
         {
-            var tmp = AppPaths.SettingsFile + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOptions));
-            File.Copy(tmp, AppPaths.SettingsFile, overwrite: true);
-            File.Delete(tmp);
+            AtomicFile.WriteAllText(AppPaths.SettingsFile, JsonSerializer.Serialize(this, JsonOptions));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

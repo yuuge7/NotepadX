@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -25,10 +24,14 @@ public partial class SettingsWindow : Window
         Wire();
 
         VersionText.Text = "NotepadX " +
-            (Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0");
+            UpdateClient.Display(UpdateInstaller.CurrentVersion);
 
         RefreshAssociationState();
         Activated += (_, _) => RefreshAssociationState();
+
+        RefreshUpdateState();
+        UpdateManager.Instance.PropertyChanged += OnUpdateChanged;
+        Closed += (_, _) => UpdateManager.Instance.PropertyChanged -= OnUpdateChanged;
     }
 
     /// <summary>
@@ -73,7 +76,7 @@ public partial class SettingsWindow : Window
 
         FontFamilyBox.SelectedItem = S.FontFamily;
         if (FontFamilyBox.SelectedItem is null) FontFamilyBox.Text = S.FontFamily;
-        FontSizeBox.Text = ((int)S.FontSize).ToString();
+        FontSizeBox.Text = S.FontSize.ToString("0.##");
 
         BoldCheck.IsChecked = S.FontBold;
         ItalicCheck.IsChecked = S.FontItalic;
@@ -89,6 +92,7 @@ public partial class SettingsWindow : Window
         StartupBox.SelectedIndex = S.SessionMode == SessionMode.OpenNewTab ? 1 : 0;
         AskSaveCheck.IsChecked = S.AskToSaveOnClose;
         MarkdownPreviewCheck.IsChecked = S.OpenMarkdownInPreview;
+        AutoUpdateCheck.IsChecked = S.CheckForUpdates;
         EncodingBox.SelectedItem = S.DefaultEncoding;
         EolBox.SelectedIndex = S.DefaultLineEnding == "LF" ? 1 : 0;
 
@@ -136,6 +140,7 @@ public partial class SettingsWindow : Window
         };
         AskSaveCheck.Click += (_, _) => S.AskToSaveOnClose = AskSaveCheck.IsChecked == true;
         MarkdownPreviewCheck.Click += (_, _) => S.OpenMarkdownInPreview = MarkdownPreviewCheck.IsChecked == true;
+        AutoUpdateCheck.Click += (_, _) => S.CheckForUpdates = AutoUpdateCheck.IsChecked == true;
         EncodingBox.SelectionChanged += (_, _) =>
         {
             if (_loading || EncodingBox.SelectedItem is not string n) return;
@@ -186,23 +191,9 @@ public partial class SettingsWindow : Window
             MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (ok != MessageBoxResult.Yes) return;
 
-        var d = new AppSettings();
-        S.Theme = d.Theme;
-        S.FontFamily = d.FontFamily;
-        S.FontSize = d.FontSize;
-        S.FontBold = d.FontBold;
-        S.FontItalic = d.FontItalic;
-        S.WordWrap = d.WordWrap;
-        S.ShowStatusBar = d.ShowStatusBar;
-        S.SpellCheck = d.SpellCheck;
-        S.AutoIndent = d.AutoIndent;
-        S.SessionMode = d.SessionMode;
-        S.AskToSaveOnClose = d.AskToSaveOnClose;
-        S.OpenMarkdownInPreview = d.OpenMarkdownInPreview;
-        S.OpenFilesIn = d.OpenFilesIn;
-        S.DefaultEncoding = d.DefaultEncoding;
-        S.DefaultLineEnding = d.DefaultLineEnding;
-        S.Zoom = d.Zoom;
+        S.Reset();
+        // Each window keeps its own zoom and writes it back on close, so they are told directly.
+        foreach (var w in Application.Current.Windows.OfType<MainWindow>()) w.ZoomResetCommand.Execute(null);
 
         _loading = true;
         LoadValues();
@@ -210,6 +201,29 @@ public partial class SettingsWindow : Window
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+    // ------------------------------------------------------------------ updates
+
+    private void OnUpdateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => RefreshUpdateState();
+
+    private void RefreshUpdateState()
+    {
+        var updates = UpdateManager.Instance;
+        UpdateStatus.Text = updates.Message;
+        UpdateStatus.Visibility = updates.Message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CheckUpdatesButton.IsEnabled = !updates.IsBusy;
+        InstallUpdateButton.Content = updates.InstallLabel;
+        InstallUpdateButton.Visibility = updates.CanInstall ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void CheckUpdates_Click(object sender, RoutedEventArgs e) => _ = UpdateManager.Instance.CheckAsync(manual: true);
+
+    /// <summary>The main window shows the progress, so this dialog gets out of the way.</summary>
+    private void InstallUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        Close();
+        _ = UpdateManager.Instance.InstallAsync();
+    }
 
     // ------------------------------------------------------------------ file types
 

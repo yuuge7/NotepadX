@@ -76,9 +76,9 @@ LicenseUrl: https://github.com/$Owner/$Repo/blob/main/LICENSE
 ShortDescription: The Windows 11 Notepad experience on Windows 10 too, without the AI features.
 Description: |-
   A text editor with tabs, dark mode, session restore and an inline find and replace bar,
-  running the same on Windows 10 and Windows 11. Offline by design: no account, no
-  telemetry, no network calls and no AI features. Ships as a single executable that needs
-  no .NET runtime installed.
+  running the same on Windows 10 and Windows 11. No account, no telemetry and
+  no AI features; the network is used only to check for updates, which can be turned off.
+  Ships as a single executable that needs no .NET runtime installed.
 Moniker: notepadx
 Tags:
 - editor

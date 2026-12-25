@@ -47,10 +47,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private sealed record ClosedTab(
         string? FilePath, string Title, string Text, TextEncodingInfo Encoding,
-        LineEnding LineEnding, int CaretIndex, bool WasDirty);
+        LineEnding LineEnding, int CaretIndex, bool WasDirty, DateTime DiskWriteTimeUtc, long DiskLength);
 
     public ObservableCollection<DocumentTab> Documents { get; } = new();
     public AppSettings Settings => AppSettings.Current;
+
+    /// <summary>Drives the update bar. Shared, so every window shows the same state.</summary>
+    public UpdateManager Updates => UpdateManager.Instance;
+
+    /// <summary>The window used most recently, which is where a file opened from Explorer goes.</summary>
+    public static MainWindow? LastActive { get; private set; }
 
     public MainWindow(SessionWindow? session)
     {
@@ -64,7 +70,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _zoom = Settings.Zoom <= 0 ? 1.0 : Settings.Zoom;
 
         _autosaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
-        _autosaveTimer.Tick += (_, _) => { _autosaveTimer.Stop(); App.PersistSession(); };
+        _autosaveTimer.Tick += (_, _) => { StopAutosave(); App.PersistSession(); };
 
         _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
         _statusTimer.Tick += (_, _) => { _statusTimer.Stop(); UpdateStatus(); };
@@ -87,6 +93,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // Polling on focus rather than watching the filesystem: it catches every case that
         // matters, costs one stat call, and cannot fire duplicate events off-thread.
         Activated += OnWindowActivated;
+        LastActive ??= this;
     }
 
     // ==================================================================== window chrome
@@ -108,14 +115,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         switch (msg)
         {
             case NativeMethods.WM_GETMINMAXINFO:
-                NativeMethods.ApplyMaxSizeToWorkArea(hwnd, lParam);
+                NativeMethods.ApplyMaxSizeToWorkArea(hwnd, lParam, MinWidth, MinHeight);
                 handled = true;
                 break;
 
             case NativeMethods.WM_SETTINGCHANGE:
-                // Fires when the user flips the system light/dark preference.
-                if (Settings.Theme == AppTheme.System)
-                    Dispatcher.BeginInvoke(() => ThemeManager.Apply(AppTheme.System), DispatcherPriority.Background);
+                // Fires when the user flips the system light/dark preference or the accent, but
+                // also for every unrelated setting; only the colours are worth a full repaint.
+                if (lParam != IntPtr.Zero &&
+                    System.Runtime.InteropServices.Marshal.PtrToStringUni(lParam) == "ImmersiveColorSet")
+                    Dispatcher.BeginInvoke(() => ThemeManager.Apply(Settings.Theme), DispatcherPriority.Background);
                 break;
         }
         return IntPtr.Zero;
@@ -199,17 +208,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         CloseTabCommand = new RelayCommand(() => { if (ActiveTab is not null) CloseTab(ActiveTab); });
         CloseSpecificTabCommand = new RelayCommand(p => { if (p is DocumentTab t) CloseTab(t); });
         CloseWindowCommand = new RelayCommand(Close);
-        ExitCommand = new RelayCommand(() =>
-        {
-            // Snapshot every window first; closing them one by one would otherwise
-            // shrink the session down to whatever closed last.
-            App.PersistSession();
-            App.SuspendPersist = true;
-            foreach (var w in Application.Current.Windows.OfType<MainWindow>().ToList())
-            {
-                if (!w.Close2()) { App.SuspendPersist = false; App.PersistSession(); return; }
-            }
-        });
+        ExitCommand = new RelayCommand(() => App.ExitAll());
         PrintCommand = new RelayCommand(PrintActive);
 
         // The preview is read-only: anything that would change the text waits for the editor.
@@ -229,7 +228,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (ed.SelectionLength == 0)
             {
                 if (ed.CaretIndex >= ed.Text.Length) return;
-                ed.Select(ed.CaretIndex, 1);   // keeps the deletion on the undo stack
+                // An emoji is two chars; taking one leaves half a character behind.
+                int at = ed.CaretIndex;
+                bool pair = at + 1 < ed.Text.Length && char.IsSurrogatePair(ed.Text[at], ed.Text[at + 1]);
+                ed.Select(at, pair ? 2 : 1);   // keeps the deletion on the undo stack
             }
             ed.SelectedText = "";
         }, CanEdit);
@@ -242,8 +244,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         FindCommand = new RelayCommand(() => ShowFindBar(replace: false));
         ReplaceCommand = new RelayCommand(() => { ShowEditor(); ShowFindBar(replace: true); });
-        FindNextCommand = new RelayCommand(() => FindStep(up: false, fromCaret: true));
-        FindPreviousCommand = new RelayCommand(() => FindStep(up: true, fromCaret: true));
+        FindNextCommand = new RelayCommand(() => { Settings.RememberSearch(FindBox.Text); FindStep(up: false, fromCaret: true); });
+        FindPreviousCommand = new RelayCommand(() => { Settings.RememberSearch(FindBox.Text); FindStep(up: true, fromCaret: true); });
         ReplaceOneCommand = new RelayCommand(ReplaceOne, CanEdit);
         ReplaceAllCommand = new RelayCommand(ReplaceAll, CanEdit);
         GoToCommand = new RelayCommand(() => { ShowEditor(); GoToLine(); });
@@ -274,6 +276,15 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         var mods = Keyboard.Modifiers;
+
+        // AltGr arrives as Ctrl+Alt. On a Polish keyboard AltGr+S types a letter, and must
+        // not be taken for Ctrl+Alt+S, which saves every open file.
+        if (mods == (ModifierKeys.Control | ModifierKeys.Alt) && Keyboard.IsKeyDown(Key.RightAlt))
+        {
+            base.OnPreviewKeyDown(e);
+            return;
+        }
+
         foreach (var binding in InputBindings.OfType<KeyBinding>())
         {
             if (binding.Key != e.Key || binding.Modifiers != mods) continue;
@@ -554,8 +565,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         if (TextFileIo.LooksBinary(path)) { ShowInExplorer(path, select: true); return; }
 
-        OpenFiles([path]);
-        if (fragment is not null) VisiblePreview?.ScrollToAnchor(fragment);
+        if (OpenFiles([path]) is not null && fragment is not null) VisiblePreview?.ScrollToAnchor(fragment);
     }
 
     private static void ShellOpen(string url)
@@ -744,8 +754,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     public void CloseTab(DocumentTab tab)
     {
-        if (!ConfirmSave(tab)) return;
-        RemoveTab(tab);
+        if (!ConfirmAndRemove(tab)) return;
 
         if (Documents.Count == 0)
         {
@@ -753,6 +762,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             else NewTab(activate: true);
         }
         SchedulePersist();
+    }
+
+    private bool ConfirmAndRemove(DocumentTab tab)
+    {
+        switch (AskToSave(tab, Settings.AskToSaveOnClose))
+        {
+            case SaveAnswer.Cancel: return false;
+            case SaveAnswer.Discard: Discard([tab]); break;
+        }
+        RemoveTab(tab);
+        return true;
     }
 
     private void RemoveTab(DocumentTab tab)
@@ -777,7 +797,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         _closedTabs.Add(new ClosedTab(
             tab.FilePath, tab.Title, text, tab.Encoding, tab.LineEnding,
-            tab.Editor.CaretIndex, tab.IsDirty));
+            tab.Editor.CaretIndex, tab.IsDirty, tab.DiskWriteTimeUtc, tab.DiskLength));
 
         if (_closedTabs.Count > ClosedTabLimit) _closedTabs.RemoveAt(0);
     }
@@ -793,9 +813,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         // unsaved buffer comes back exactly as it was.
         if (!closed.WasDirty && closed.FilePath is not null && File.Exists(closed.FilePath))
         {
-            OpenFiles([closed.FilePath]);
-            if (ActiveTab is not null)
-                ActiveTab.Editor.CaretIndex = Math.Clamp(closed.CaretIndex, 0, ActiveTab.Editor.Text.Length);
+            if (OpenFiles([closed.FilePath]) is { } reopened)
+                reopened.Editor.CaretIndex = Math.Clamp(closed.CaretIndex, 0, reopened.Editor.Text.Length);
             return;
         }
 
@@ -807,9 +826,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             tab.FilePath = closed.FilePath;
             tab.Title = closed.Title;
-            tab.MarkSynchronized();
+            tab.RestoreSyncPoint(closed.DiskWriteTimeUtc, closed.DiskLength);
         }
-        tab.IsDirty = closed.WasDirty;
+        // Text that exists nowhere on disk is unsaved whatever was answered when it was
+        // closed; treated as clean, it would vanish without a question the second time.
+        tab.IsDirty = closed.WasDirty || closed.FilePath is null || !File.Exists(closed.FilePath);
         tab.Editor.CaretIndex = Math.Clamp(closed.CaretIndex, 0, tab.Editor.Text.Length);
         SchedulePersist();
     }
@@ -876,38 +897,60 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         ed.Focus();
     }
 
-    /// <summary>Returns false when the user cancels out of the save prompt.</summary>
-    private bool ConfirmSave(DocumentTab tab)
+    private enum SaveAnswer { Proceed, Discard, Cancel }
+
+    /// <summary>
+    /// Deals with unsaved text before a tab goes away. Only reports a "don't save": acting
+    /// on it is left to the caller, because a later tab may still cancel the whole thing.
+    /// </summary>
+    private SaveAnswer AskToSave(DocumentTab tab, bool ask)
     {
-        if (!tab.IsDirty || !Settings.AskToSaveOnClose) return true;
-        if (!tab.HasFile && tab.Editor.Text.Length == 0) return true;
+        if (!tab.IsDirty || !ask) return SaveAnswer.Proceed;
+        if (!tab.HasFile && tab.Editor.Text.Length == 0) return SaveAnswer.Proceed;
 
         var result = MessageBox.Show(
             $"Do you want to save changes to {tab.Title}?",
             AppName, MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
 
-        switch (result)
+        return result switch
         {
-            case MessageBoxResult.Yes:
-                return SaveTab(tab, saveAs: false);
-
-            case MessageBoxResult.No:
-                // Honour "don't save": drop the recovery buffer so it does not come back.
-                tab.Discarded = true;
-                tab.IsDirty = false;
-                SessionStore.DeleteBuffer(tab.Id);
-                return true;
-
-            default:
-                return false;
-        }
+            MessageBoxResult.Yes => SaveTab(tab, saveAs: false) ? SaveAnswer.Proceed : SaveAnswer.Cancel,
+            MessageBoxResult.No => SaveAnswer.Discard,
+            _ => SaveAnswer.Cancel
+        };
     }
 
-    /// <summary>Close, reporting false when the user cancelled out of it.</summary>
-    private bool Close2()
+    /// <summary>
+    /// Asks about every unsaved tab in this window. Returns the ones to throw away, or null
+    /// when the user cancelled, in which case nothing has been changed.
+    /// </summary>
+    /// <param name="restored">
+    /// Whether the text comes back at the next start. If it does not, the question is asked
+    /// even when the user turned it off: they opted out of a prompt, not of keeping their text.
+    /// </param>
+    public IReadOnlyList<DocumentTab>? ConfirmClose(bool restored)
     {
-        Close();
-        return _closing;
+        var discarded = new List<DocumentTab>();
+        foreach (var tab in Documents.ToList())
+        {
+            switch (AskToSave(tab, Settings.AskToSaveOnClose || !restored))
+            {
+                case SaveAnswer.Cancel: return null;
+                case SaveAnswer.Discard: discarded.Add(tab); break;
+            }
+        }
+        return discarded;
+    }
+
+    /// <summary>Honours "don't save": drops the recovery text so it does not come back.</summary>
+    public static void Discard(IEnumerable<DocumentTab> tabs)
+    {
+        foreach (var tab in tabs)
+        {
+            tab.Discarded = true;
+            tab.IsDirty = false;
+            SessionStore.DeleteBuffer(tab.Id);
+        }
     }
 
     // ==================================================================== file io
@@ -927,14 +970,29 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (dlg.ShowDialog(this) == true) OpenFiles(dlg.FileNames);
     }
 
-    public void OpenFiles(IEnumerable<string> paths)
+    /// <summary>Opens each file in a tab. Returns the tab of the last one, or null when none opened.</summary>
+    public DocumentTab? OpenFiles(IEnumerable<string> paths)
     {
         DocumentTab? last = null;
         foreach (var path in paths)
         {
             if (string.IsNullOrWhiteSpace(path)) continue;
 
-            var full = Path.GetFullPath(path);
+            string full;
+            try { full = Path.GetFullPath(path); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                MessageBox.Show($"Cannot open {path}:\n\n{ex.Message}",
+                    AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                continue;
+            }
+
+            if (Directory.Exists(full))
+            {
+                MessageBox.Show($"{full} is a folder. NotepadX opens files.",
+                    AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+                continue;
+            }
 
             var existing = Documents.FirstOrDefault(
                 d => d.FilePath is not null && string.Equals(d.FilePath, full, StringComparison.OrdinalIgnoreCase));
@@ -968,7 +1026,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 SetPreview(target, Settings.OpenMarkdownInPreview && Markdown.IsMarkdownFile(full));
                 last = target;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or OutOfMemoryException)
             {
                 MessageBox.Show($"Cannot open {Path.GetFileName(full)}:\n\n{ex.Message}",
                     AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -977,6 +1035,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         if (last is not null) ActiveTab = last;
         SchedulePersist();
+        return last;
     }
 
     /// <summary>
@@ -1043,6 +1102,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     /// </summary>
     private void OnWindowActivated(object? sender, EventArgs e)
     {
+        LastActive = this;
         if (_checkingDisk || _closing) return;
 
         _checkingDisk = true;
@@ -1269,25 +1329,23 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (sender is not TextBox ed) return;
 
-        if (e.Key == Key.Enter && Settings.AutoIndent && Keyboard.Modifiers == ModifierKeys.None)
+        // Enter is always taken over: left alone, the TextBox would insert \r\n into text
+        // that is otherwise held with bare \n.
+        if (e.Key != Key.Enter || Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Shift)) return;
+
+        string indent = "";
+        if (Settings.AutoIndent && Keyboard.Modifiers == ModifierKeys.None && ed.CaretIndex > 0)
         {
             string text = ed.Text;
             int caret = ed.CaretIndex;
-            int lineStart = text.LastIndexOf('\n', Math.Max(0, caret - 1)) + 1;
-            if (caret > 0 && lineStart <= caret)
-            {
-                int i = lineStart;
-                while (i < caret && (text[i] == ' ' || text[i] == '\t')) i++;
-                string indent = text[lineStart..i];
-                if (indent.Length > 0)
-                {
-                    ed.SelectedText = Environment.NewLine + indent;
-                    ed.CaretIndex = ed.SelectionStart + ed.SelectionLength;
-                    ed.SelectionLength = 0;
-                    e.Handled = true;
-                }
-            }
+            int lineStart = text.LastIndexOf('\n', caret - 1) + 1;
+            int i = lineStart;
+            while (i < caret && (text[i] == ' ' || text[i] == '\t')) i++;
+            indent = text[lineStart..i];
         }
+
+        DocumentTab.InsertLineBreak(ed, indent);
+        e.Handled = true;
     }
 
     private void InsertTimeDate()
@@ -1391,8 +1449,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         var status = new StringBuilder();
         status.Append(ed.SelectionLength > 0
-            ? $"{ed.SelectionLength:N0} selected of {text.Length:N0} characters"
-            : $"{text.Length:N0} characters");
+            ? $"{ed.SelectionLength:N0} selected of {text.Length:N0} character{(text.Length == 1 ? "" : "s")}"
+            : $"{text.Length:N0} character{(text.Length == 1 ? "" : "s")}");
 
         if (Settings.ShowWordCount)
         {
@@ -1473,9 +1531,18 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         var tab = ActiveTab;
         if (tab?.FilePath is null) return;
+
+        if (tab.IsDirty)
+        {
+            var answer = MessageBox.Show(
+                $"{tab.Title} has unsaved edits.\n\nReopening it as {enc.Name} reads the file again and discards them. Continue?",
+                AppName, MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (answer != MessageBoxResult.Yes) return;
+        }
+
         try
         {
-            var bytes = File.ReadAllBytes(tab.FilePath);
+            var bytes = TextFileIo.ReadShared(tab.FilePath);
             int skip = 0;
             var preamble = enc.Encoding.GetPreamble();
             if (preamble.Length > 0 && bytes.Length >= preamble.Length &&
@@ -1485,6 +1552,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             string text = enc.Encoding.GetString(bytes, skip, bytes.Length - skip);
             tab.SetTextSilently(TextFileIo.Normalize(text));
             tab.Encoding = enc;
+            tab.LineEnding = TextFileIo.DetectLineEnding(text);
+            tab.MarkSynchronized();
+            SchedulePersist();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1553,6 +1623,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (e.Key == Key.Enter)
         {
             FindStep(up: Keyboard.Modifiers == ModifierKeys.Shift, fromCaret: true);
+            Settings.RememberSearch(FindBox.Text);
             e.Handled = true;
         }
         else if (e.Key == Key.Escape)
@@ -1566,7 +1637,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         // Incremental search keeps focus in the box, the selection is still painted
         // because the editor keeps inactive-selection highlighting on.
-        FindStep(up: false, fromCaret: false, keepFocus: true);
+        FindStep(up: false, fromCaret: false);
         UpdateMatchCount();
     }
 
@@ -1626,8 +1697,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         menu.IsOpen = true;
     }
 
-    private void FindStep(bool up, bool fromCaret, bool keepFocus = false)
+    private void FindStep(bool up, bool fromCaret)
     {
+        // Stepping from the find bar leaves the focus there. Moving it to the editor would
+        // put the next press of Enter over the match just selected, and delete it.
+        bool keepFocus = FindBar.IsKeyboardFocusWithin;
+
         var ed = ActiveTab?.Editor;
         string pattern = FindBox.Text;
         if (ed is null || pattern.Length == 0) return;
@@ -1651,14 +1726,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 return;
             }
             if (!keepFocus) view.Focus();
-            Settings.RememberSearch(pattern);
             UpdateMatchCount();
             return;
         }
 
         string text = ed.Text;
         int start = fromCaret
-            ? (up ? ed.SelectionStart : ed.SelectionStart + Math.Max(1, ed.SelectionLength))
+            ? (up ? ed.SelectionStart : ed.SelectionStart + ed.SelectionLength)
             : ed.SelectionStart;
 
         var hit = DocumentSearch.FindWrapped(text, pattern, start, up, options, WrapAround);
@@ -1672,7 +1746,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         ScrollToCharacter(ed, hit.Value.Index);
         if (!keepFocus) ed.Focus();
 
-        Settings.RememberSearch(pattern);
         UpdateMatchCount();
         RefreshHighlights();
     }
@@ -1717,7 +1790,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
 
         Settings.RememberSearch(pattern);
-        FindStep(up: false, fromCaret: true, keepFocus: true);
+        FindStep(up: false, fromCaret: true);
     }
 
     private void ReplaceAll()
@@ -1829,7 +1902,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         foreach (var request in requests)
         {
-            OpenFiles([request.Path]);
+            // Declined or unreadable: the line number must not move the caret in another file.
+            if (OpenFiles([request.Path]) is null) continue;
             if (request.Line is int line) GoToLine(line);
         }
     }
@@ -1924,20 +1998,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Add("Close other tabs", () =>
         {
             foreach (var other in Documents.Where(d => d != tab).ToList())
-            {
-                if (!ConfirmSave(other)) return;
-                RemoveTab(other);
-            }
+                if (!ConfirmAndRemove(other)) break;
             SchedulePersist();
         }, Documents.Count > 1);
         Add("Close tabs to the right", () =>
         {
             int i = Documents.IndexOf(tab);
             foreach (var other in Documents.Skip(i + 1).ToList())
-            {
-                if (!ConfirmSave(other)) return;
-                RemoveTab(other);
-            }
+                if (!ConfirmAndRemove(other)) break;
             SchedulePersist();
         }, Documents.IndexOf(tab) < Documents.Count - 1);
 
@@ -2130,7 +2198,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 break;
 
             case nameof(AppSettings.OpenMarkdownInPreview):
-                break;    // applies to the next file opened
+            case nameof(AppSettings.CheckForUpdates):
+            case nameof(AppSettings.SkippedVersion):
+            case nameof(AppSettings.LastUpdateCheckUtc):
+                break;    // nothing on screen depends on these
 
             case nameof(AppSettings.FindHistory):
                 return;   // written straight to disk below without touching the editors
@@ -2149,6 +2220,12 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void OnThemeChanged()
     {
         NativeMethods.SetDarkTitleBar(this, ThemeManager.IsDark);
+
+        if (_highlightAdorner is not null && TryFindResource("App.FindHighlight") is Brush brush)
+        {
+            _highlightAdorner.HighlightBrush = brush;
+            _highlightAdorner.InvalidateVisual();
+        }
 
         // Previews bake their colours in when rendered, so each is redrawn in the new palette.
         foreach (var tab in Documents) tab.PreviewStale = true;
@@ -2175,13 +2252,31 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     // ==================================================================== session
 
+    /// <summary>
+    /// Saves shortly after the last change, but never puts it off for longer than a few
+    /// seconds: someone typing without a pause must not be the one who loses everything.
+    /// </summary>
     private void SchedulePersist()
     {
+        if (_closing) return;
+        var now = DateTime.UtcNow;
+        _unsavedSince ??= now;
+        if (_autosaveTimer.IsEnabled && now - _unsavedSince > MaxAutosaveDelay) return;
         _autosaveTimer.Stop();
         _autosaveTimer.Start();
     }
 
-    public SessionWindow CaptureSession()
+    private static readonly TimeSpan MaxAutosaveDelay = TimeSpan.FromSeconds(5);
+    private DateTime? _unsavedSince;
+
+    private void StopAutosave()
+    {
+        _autosaveTimer.Stop();
+        _unsavedSince = null;
+    }
+
+    /// <param name="complete">Set to false when some unsaved text could not be written.</param>
+    public SessionWindow CaptureSession(ref bool complete)
     {
         var bounds = RestoreBounds.IsEmpty
             ? new Rect(Left, Top, Width, Height)
@@ -2199,20 +2294,23 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         foreach (var tab in Documents)
         {
-            if (tab.Discarded) continue;
+            // A file whose edits were thrown away is still an open tab, just a clean one.
+            if (tab.Discarded && !tab.HasFile) continue;
 
-            bool keepBuffer = tab.IsDirty || !tab.HasFile;
-            if (keepBuffer && tab.Editor.Text.Length > 0)
-                SessionStore.WriteBuffer(tab.Id, tab.Editor.Text);
-            else
-                SessionStore.DeleteBuffer(tab.Id);
+            // Unsaved edits that empty a file are edits too, so for a file even "" is kept.
+            string text = tab.Editor.Text;
+            bool keepBuffer = tab.HasFile ? tab.IsDirty : text.Length > 0;
+            if (keepBuffer) complete &= SessionStore.WriteBuffer(tab.Id, text);
+            else SessionStore.DeleteBuffer(tab.Id);
 
             sw.Tabs.Add(new SessionTab
             {
                 Id = tab.Id,
                 FilePath = tab.FilePath,
                 Title = tab.Title,
-                HasUnsavedBuffer = keepBuffer && tab.Editor.Text.Length > 0,
+                HasUnsavedBuffer = keepBuffer,
+                DiskWriteTimeUtc = keepBuffer && tab.DiskLength >= 0 ? tab.DiskWriteTimeUtc : null,
+                DiskLength = keepBuffer && tab.HasFile ? tab.DiskLength : null,
                 EncodingName = tab.Encoding.Name,
                 LineEnding = tab.LineEnding,
                 CaretIndex = tab.Editor.CaretIndex,
@@ -2250,8 +2348,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
             if (buffer is not null)
             {
-                tab.SetTextSilently(buffer);
-                if (st.FilePath is not null) tab.FilePath = st.FilePath;
+                tab.SetTextSilently(TextFileIo.Normalize(buffer));
+                if (st.FilePath is not null)
+                {
+                    tab.FilePath = st.FilePath;
+                    if (st.DiskLength is long length) tab.RestoreSyncPoint(st.DiskWriteTimeUtc ?? default, length);
+                    else tab.MarkSynchronized();   // written by an older build, which kept no stamp
+                }
                 tab.IsDirty = true;
             }
             else if (st.FilePath is not null && File.Exists(st.FilePath))
@@ -2288,7 +2391,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private void EnsureOnScreen()
     {
-        var area = SystemParameters.WorkArea;
+        // Every monitor, not just the primary one, or a window left on the second screen
+        // would be dragged back at each start.
+        var area = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+                            SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
         if (Left + Width < area.Left + 80 || Left > area.Right - 80 ||
             Top < area.Top - 10 || Top > area.Bottom - 60)
         {
@@ -2302,13 +2408,20 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (_closing) return;
 
-        foreach (var tab in Documents.ToList())
+        if (!App.SkipClosePrompts)
         {
-            if (!ConfirmSave(tab)) { e.Cancel = true; return; }
+            // Closing one window of several forgets it; only the last one is remembered.
+            bool last = Application.Current.Windows.OfType<MainWindow>().Count() == 1;
+            if (ConfirmClose(restored: last && App.SessionIsRestored) is not { } discarded)
+            {
+                e.Cancel = true;
+                return;
+            }
+            Discard(discarded);
         }
 
         _closing = true;
-        _autosaveTimer.Stop();
+        StopAutosave();
         Settings.Zoom = _zoom;
         Settings.Save();
         App.PersistSession();
@@ -2318,6 +2431,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         Settings.PropertyChanged -= OnSettingsChanged;
         ThemeManager.ThemeChanged -= OnThemeChanged;
+        if (ReferenceEquals(LastActive, this))
+            LastActive = Application.Current?.Windows.OfType<MainWindow>().LastOrDefault(w => !w._closing);
 
         // Only rewrite the session while other windows survive. When this was the last
         // one, the snapshot written during Closing is exactly what should be restored.

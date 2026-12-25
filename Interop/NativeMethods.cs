@@ -68,6 +68,21 @@ internal static class NativeMethods
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsZoomed(IntPtr hwnd);
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(int processId);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    private const int ASFW_ANY = -1;
+
+    /// <summary>
+    /// Lets the running instance bring itself to the front. Windows grants that right to
+    /// the process the user just started, which is about to exit after passing it on.
+    /// </summary>
+    public static void AllowForegroundHandover() => AllowSetForegroundWindow(ASFW_ANY);
+
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
@@ -77,7 +92,7 @@ internal static class NativeMethods
     /// Keeps a maximized borderless window inside the monitor work area so it does not
     /// spill under the taskbar or lose ~8px of content to the invisible resize border.
     /// </summary>
-    public static void ApplyMaxSizeToWorkArea(IntPtr hwnd, IntPtr lParam)
+    public static void ApplyMaxSizeToWorkArea(IntPtr hwnd, IntPtr lParam, double minWidth, double minHeight)
     {
         const int MONITOR_DEFAULTTONEAREST = 0x00000002;
 
@@ -92,8 +107,12 @@ internal static class NativeMethods
         mmi.ptMaxPosition.Y = info.rcWork.Top - info.rcMonitor.Top;
         mmi.ptMaxSize.X = info.rcWork.Right - info.rcWork.Left;
         mmi.ptMaxSize.Y = info.rcWork.Bottom - info.rcWork.Top;
-        mmi.ptMinTrackSize.X = 400;
-        mmi.ptMinTrackSize.Y = 260;
+
+        // This message speaks physical pixels while the window's minimum is in DIPs.
+        double scale = GetDpiForWindow(hwnd) / 96.0;
+        if (scale <= 0) scale = 1;
+        mmi.ptMinTrackSize.X = (int)Math.Ceiling(minWidth * scale);
+        mmi.ptMinTrackSize.Y = (int)Math.Ceiling(minHeight * scale);
         Marshal.StructureToPtr(mmi, lParam, true);
     }
 

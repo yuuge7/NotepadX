@@ -106,58 +106,97 @@ public static class TextFileIo
 
     public static LoadedFile Load(string path)
     {
-        byte[] bytes = File.ReadAllBytes(path);
+        byte[] bytes = ReadShared(path);
         var enc = DetectEncoding(bytes, out int bomLength);
         string raw = enc.Encoding.GetString(bytes, bomLength, bytes.Length - bomLength);
         var eol = DetectLineEnding(raw);
         return new LoadedFile { Text = Normalize(raw), Encoding = enc, LineEnding = eol };
     }
 
+    /// <summary>
+    /// Reads a file another program may still be writing. File.ReadAllBytes refuses to share
+    /// with a writer, which makes every log that is currently in use impossible to open.
+    /// </summary>
+    public static byte[] ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, bufferSize: 1 << 16, FileOptions.SequentialScan);
+
+        if (stream.Length > Array.MaxLength) throw new IOException("The file is too large to open.");
+
+        using var buffer = new MemoryStream((int)stream.Length);
+        stream.CopyTo(buffer);
+        return buffer.ToArray();
+    }
+
     public static void Save(string path, string text, TextEncodingInfo encoding, LineEnding eol)
     {
-        string outText = Denormalize(text, eol);
+        byte[] data = encoding.Encoding.GetBytes(Denormalize(text, eol));
+        byte[] preamble = encoding.WriteBom ? encoding.Encoding.GetPreamble() : [];
 
-        // Write to a sibling temp file first so a failure mid-write cannot destroy the original.
-        string dir = Path.GetDirectoryName(Path.GetFullPath(path)) ?? ".";
-        string tmp = Path.Combine(dir, "." + Path.GetFileName(path) + ".nptmp");
+        // Swapping a new file in place of a symbolic link would turn the link into a
+        // separate copy, so the file it points at is what gets written.
+        string target = FinalTarget(path);
+        string dir = Path.GetDirectoryName(Path.GetFullPath(target)) ?? ".";
+
+        // Write to a sibling temp file first so a failure mid-write cannot destroy the
+        // original. The name is random: a fixed one could already belong to somebody.
+        string tmp = Path.Combine(dir, "." + Path.GetRandomFileName() + ".nptmp");
 
         try
         {
-            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            try
             {
-                if (encoding.WriteBom)
-                {
-                    var preamble = encoding.Encoding.GetPreamble();
-                    if (preamble.Length > 0) fs.Write(preamble, 0, preamble.Length);
-                }
-                var data = encoding.Encoding.GetBytes(outText);
-                fs.Write(data, 0, data.Length);
-                fs.Flush(true);
+                Write(tmp, FileMode.CreateNew, preamble, data);
+            }
+            catch (UnauthorizedAccessException) when (File.Exists(target))
+            {
+                // The folder does not allow new files, but the file itself may be writable.
+                Write(target, FileMode.Open, preamble, data);
+                return;
             }
 
-            if (!File.Exists(path))
+            if (!File.Exists(target))
             {
-                File.Move(tmp, path);
+                File.Move(tmp, target);
+                return;
             }
-            else
+
+            try
             {
-                try
-                {
-                    File.Replace(tmp, path, null, ignoreMetadataErrors: true);
-                }
-                catch (IOException)
-                {
-                    // File.Replace is unavailable on some network shares and FAT volumes.
-                    File.Copy(tmp, path, overwrite: true);
-                }
+                File.Replace(tmp, target, null, ignoreMetadataErrors: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // File.Replace is unavailable on some network shares and FAT volumes.
+                Write(target, FileMode.Open, preamble, data);
             }
         }
         finally
         {
-            if (File.Exists(tmp))
-            {
-                try { File.Delete(tmp); } catch (IOException) { }
-            }
+            try { File.Delete(tmp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    private static void Write(string path, FileMode mode, byte[] preamble, byte[] data)
+    {
+        using var fs = new FileStream(path, mode, FileAccess.Write, FileShare.None);
+        fs.Write(preamble);
+        fs.Write(data);
+        fs.SetLength(fs.Position);   // an existing file may have been longer
+        fs.Flush(true);
+    }
+
+    private static string FinalTarget(string path)
+    {
+        try
+        {
+            return File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return path;   // does not exist yet, or the file system has no links
         }
     }
 
@@ -275,7 +314,7 @@ public static class TextFileIo
     {
         try
         {
-            using var stream = File.OpenRead(path);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var buffer = new byte[8192];
             int read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
             return LooksBinary(buffer[..read]);

@@ -5,7 +5,8 @@
 **The Windows 11 Notepad, on Windows 10 too — without the AI.**
 
 Tabs, dark mode, session restore, regex find and replace, line numbers, Markdown preview.
-No Copilot, no Rewrite, no Summarize, no account, no telemetry, no network code at all.
+No Copilot, no Rewrite, no Summarize, no account, no telemetry. The only thing it
+ever asks the network is whether there is a newer version, and you can turn that off.
 
 [![CI](https://github.com/yuuge7/NotepadX/actions/workflows/ci.yml/badge.svg)](https://github.com/yuuge7/NotepadX/actions/workflows/ci.yml)
 [![Release](https://github.com/yuuge7/NotepadX/actions/workflows/release.yml/badge.svg)](https://github.com/yuuge7/NotepadX/actions/workflows/release.yml)
@@ -24,8 +25,8 @@ reboot. Then it filled the same window with AI features, and left every one of t
 improvements out of Windows 10.
 
 NotepadX keeps the good half and adds the things a plain-text editor should have had all
-along. It is a single executable, it starts instantly, it never touches the network, and
-it runs the same on Windows 10 and Windows 11.
+along. It is a single executable, it starts instantly, it never sends your text anywhere,
+and it runs the same on Windows 10 and Windows 11.
 
 ---
 
@@ -87,7 +88,7 @@ any tab can be previewed from **View › Markdown preview**. Find searches the t
 reads, links to headings scroll, links to other files open them in a tab, and printing a
 previewed tab prints it formatted.
 
-The preview keeps the no-network promise: web images are never downloaded (their
+The preview never uses the network: web images are not downloaded (their
 description is shown instead), links only open when clicked, links to programs are shown
 in Explorer rather than run, and network paths (`\\server\share`) are refused outright.
 **Settings › Files** chooses whether Markdown opens in preview or as source.
@@ -104,6 +105,25 @@ with encoding** for files that were guessed wrong.
 
 Saving text that a legacy code page cannot represent stops and tells you exactly how many
 characters would be destroyed, instead of silently writing `?`.
+
+### Updates
+Once a day NotepadX asks GitHub whether there is a newer release and, if so, says so in a
+bar under the menu. **Update and restart** downloads it, checks it, replaces the app and
+brings your tabs and unsaved text back. **Skip this version** silences that one, and
+**Help › Check for updates** asks right away.
+
+- Nothing is downloaded or installed until you click.
+- A download is used only if its SHA-256 matches the one published with the release, it
+  carries the version that was offered and, when your copy is signed, it is signed with
+  the same key.
+- The request is a plain one to `api.github.com`. It contains nothing about you, your PC
+  or your files beyond what any web request shows, such as your IP address.
+- **Settings › About › Check for updates automatically** turns the daily check off. With
+  it off, NotepadX uses the network only when you ask it to check.
+
+A copy installed with the MSI is updated through the MSI, and a single executable or
+portable copy replaces itself, so either stays the kind of install it was. Versions up to
+1.7 cannot update themselves; install the next one by hand once.
 
 ### Everything else
 Light / dark / follow-Windows theming that recolours the window frame and picks up your
@@ -152,11 +172,14 @@ NotepadX [options] [file ...]
 %LOCALAPPDATA%\NotepadX\
 ├── settings.json    preferences
 ├── session.json     open tabs and window geometry
-└── buffers\         unsaved text, one file per tab, deleted the moment you save
+├── buffers\         unsaved text, one file per tab, deleted the moment you save
+└── updates\         a downloaded installer, only while an update is under way
 ```
 
 **Settings › About › Open data folder** takes you there. Deleting the folder resets the
-app completely. Nothing is written anywhere else, and nothing leaves the machine.
+app completely. Unless you register file types, nothing is written anywhere
+else, and none of it leaves the machine. An update of a single executable is downloaded next
+to that executable.
 
 The MSI installs the program itself to `%LOCALAPPDATA%\Programs\NotepadX\`, a separate
 folder, so uninstalling removes the app and leaves the data above untouched — reinstall
@@ -243,7 +266,7 @@ keep it that way unless there is a strong reason.
 2. Fork and clone the repository.
 3. `dotnet build NotepadX.slnx` — a clean build must produce zero warnings; CI runs with
    `-warnaserror`.
-4. `dotnet test tests\NotepadX.Tests\NotepadX.Tests.csproj` — should report 161 passing.
+4. `dotnet test tests\NotepadX.Tests\NotepadX.Tests.csproj` — every test should pass.
 5. `dotnet run` to launch it.
 6. Work on a branch. Pushing to a branch other than `main` runs the CI build and uploads
    the resulting executable as an artifact, so you can test a build without a release.
@@ -267,9 +290,14 @@ Services/Markdown        CommonMark + GitHub extensions parser for the preview
 Services/MarkdownLinks   what a preview link or image may point at, and what it may not
 Services/CommandLine     argument parsing, including the file:line form
 Services/FileAssociation shell registration for Open with and Default apps
+Services/UpdateClient    asks GitHub for the newest release, downloads and checks it
+Services/UpdateInstaller puts a new version in place, for the exe and for the MSI
+Services/UpdateManager   when to check, and the state the notice bar and Settings show
+Services/AtomicFile      writes the state files so a crash cannot leave half of one
 Services/ThemeManager    Fluent theme + palette swapping, Windows accent, theme watch
 Services/SingleInstance  named-pipe handoff so a second launch becomes a tab
 Interop/NativeMethods    DWM and window-message plumbing
+Interop/Authenticode     who signed a file, and whether it was altered since
 Themes/                  Light, Dark and shared control styles
 tests/                   xUnit tests for everything that is not UI
 packaging/               MSI, winget manifests, startup measurement
@@ -327,9 +355,15 @@ Each release runs the tests, builds x64 and arm64 executables plus the MSI, sign
 everything if the secrets are present, generates winget manifests, and attaches
 `SHA256SUMS.txt`.
 
+**A release now reaches people by itself:** installed copies offer it within a day. The app
+finds its files by name, so keep `NotepadX-vX.Y-win-x64.exe`, `-win-arm64.exe`,
+`-win-x64.msi` and `SHA256SUMS.txt` as they are. To pull a bad release, delete it or mark
+it as a pre-release; copies that have not updated yet stop offering it. A fork that
+publishes its own releases should change the repository in `Services/UpdateClient`.
+
 Signing is optional and automatic. Add the `SIGNING_CERT_BASE64` and
 `SIGNING_CERT_PASSWORD` repository secrets and every release gets signed; leave them out
-and releases are published unsigned. See [SIGNING-KEY.md](SIGNING-KEY.md).
+and releases are published unsigned, which signed copies refuse to update to. See [SIGNING-KEY.md](SIGNING-KEY.md).
 
 ### Publishing to winget
 

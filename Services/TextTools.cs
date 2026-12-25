@@ -28,7 +28,9 @@ public static class TextTools
     {
         return Transform(text, lines =>
         {
-            var seen = new HashSet<string>(ignoreCase ? StringComparer.CurrentCultureIgnoreCase : StringComparer.CurrentCulture);
+            // Ordinal, not linguistic: culture comparison ignores characters such as zero-width
+            // joiners, so lines that differ would be taken for duplicates and deleted.
+            var seen = new HashSet<string>(ignoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             return lines.Where(seen.Add).ToList();
         });
     }
@@ -74,8 +76,12 @@ public static class TextTools
             else
             {
                 sb.Append(c);
-                // An apostrophe stays inside a word: "don't", not "Don'T".
-                if (c != '\'') atWordStart = true;
+                // Apostrophes, digits and combining accents stay inside a word: "don't" and
+                // "1st", not "Don'T" and "1St".
+                bool insideWord = c is '\'' or '\u2019' || char.IsDigit(c) ||
+                    char.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark;
+                if (!insideWord) atWordStart = true;
+                else if (char.IsDigit(c)) atWordStart = false;
             }
         }
         return sb.ToString();

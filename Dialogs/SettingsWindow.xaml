@@ -192,8 +192,17 @@
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
                         <TextBlock x:Name="VersionText" Style="{StaticResource RowLabel}" />
-                        <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
-                                   Text="Offline by design. No account, no telemetry, no network calls, no AI features. Settings and recovered text stay in a local folder on this PC." />
+                        <TextBlock x:Name="UpdateStatus" Style="{StaticResource Hint}" Margin="0,4,0,0"
+                                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                        <StackPanel Orientation="Horizontal" Margin="0,10,0,12">
+                            <Button x:Name="CheckUpdatesButton" Content="Check for updates" Padding="12,5" Margin="0,0,8,0" Click="CheckUpdates_Click" />
+                            <Button x:Name="InstallUpdateButton" Padding="12,5" Visibility="Collapsed" Click="InstallUpdate_Click" />
+                        </StackPanel>
+                        <CheckBox x:Name="AutoUpdateCheck" Content="Check for updates automatically" />
+                        <TextBlock Style="{StaticResource Hint}" Margin="28,2,0,0"
+                                   Text="Asks GitHub once a day whether there is a newer version. Nothing about you or your files is sent, and nothing is downloaded until you say so." />
+                        <TextBlock Style="{StaticResource Hint}" Margin="0,12,0,0"
+                                   Text="No account, no telemetry, no AI features. The update check is the only thing that uses the network. Settings and recovered text stay in a local folder on this PC." />
                         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                             <Button Content="Open data folder" Padding="12,5" Margin="0,0,8,0" Click="OpenDataFolder_Click" />
                             <Button Content="Reset to defaults" Padding="12,5" Click="Reset_Click" />

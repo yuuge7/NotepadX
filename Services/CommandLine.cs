@@ -16,7 +16,7 @@ public sealed class CommandLineArgs
     public List<string> Unknown { get; } = [];
 
     public const string Usage = """
-        NotepadX — offline text editor
+        NotepadX — text editor
 
         Usage:
           NotepadX [options] [file ...]
@@ -90,6 +90,18 @@ public static class CommandLine
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// The same request with a full path, for handing to another process: that one has its
+    /// own current directory, and "notes.txt" would mean a different file there.
+    /// </summary>
+    public static string ToAbsoluteArgument(FileRequest request)
+    {
+        string path = request.Path;
+        try { path = Path.GetFullPath(path); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { }
+        return request.Line is int line ? $"{path}:{line}" : path;
     }
 
     public static FileRequest ParseFile(string arg)

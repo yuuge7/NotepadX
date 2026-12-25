@@ -19,7 +19,7 @@
     <Company>NotepadX</Company>
     <!-- Local/dev builds only. Release builds are stamped by build.ps1 -Version, which the
          Release workflow drives from the newest v<major>.<minor> tag. -->
-    <Version>1.3.0</Version>
+    <Version>1.7.0</Version>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
@@ -28,6 +28,10 @@
     <None Update="Assets\app.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="NotepadX.Tests" />
   </ItemGroup>
 
   <!-- The project lives at the repository root, so its default globs would otherwise

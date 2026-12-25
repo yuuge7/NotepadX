@@ -39,8 +39,12 @@ public static class MarkdownLinks
             if (uri.Scheme is "http" or "https" or "mailto") return new LinkTarget(LinkKind.Web, uri.AbsoluteUri);
             if (!uri.IsFile || uri.IsUnc) return new LinkTarget(LinkKind.Blocked, url);
 
+            // LocalPath is unescaped, so file:///%5C%5Cserver/share only shows its real shape here.
+            string local = uri.LocalPath;
+            if (IsNetworkPath(local) || local.Contains('\0')) return new LinkTarget(LinkKind.Blocked, url);
+
             string fragment = uri.Fragment.Length > 1 ? Decode(uri.Fragment[1..]) : "";
-            return new LinkTarget(LinkKind.File, uri.LocalPath, fragment.Length > 0 ? fragment : null);
+            return new LinkTarget(LinkKind.File, local, fragment.Length > 0 ? fragment : null);
         }
 
         if (baseDirectory is null) return new LinkTarget(LinkKind.Blocked, url);

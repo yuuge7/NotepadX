@@ -83,6 +83,7 @@ public sealed class MarkdownDocumentBuilder
     private readonly string? _baseDirectory;
     private readonly Action<string>? _navigate;
     private readonly Dictionary<string, Block> _anchors = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _slugUses = new(StringComparer.Ordinal);
 
     private MarkdownDocumentBuilder(Func<string, Brush> brush, string? baseDirectory, Action<string>? navigate)
     {
@@ -174,7 +175,9 @@ public sealed class MarkdownDocumentBuilder
 
         string slug = Markdown.Slug(Markdown.PlainText(h.Content));
         string unique = slug;
-        for (int n = 1; _anchors.ContainsKey(unique); n++) unique = slug + "-" + n;
+        int uses = _slugUses.GetValueOrDefault(slug);
+        while (_anchors.ContainsKey(unique)) unique = slug + "-" + ++uses;
+        _slugUses[slug] = uses;
         _anchors[unique] = p;
 
         return p;
@@ -503,7 +506,8 @@ public sealed class MarkdownDocumentBuilder
                 return new InlineUIContainer(element) { BaselineAlignment = BaselineAlignment.Bottom };
             }
             catch (Exception ex) when (ex is IOException or NotSupportedException or UnauthorizedAccessException
-                                           or ArgumentException or InvalidOperationException or ExternalException)
+                                           or ArgumentException or InvalidOperationException or ExternalException
+                                           or FormatException or ArithmeticException or OutOfMemoryException)
             {
                 // Unreadable or not really an image: fall through to the description.
             }
