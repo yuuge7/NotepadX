@@ -34,6 +34,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- By default everything called 30 times gets compiled again, better, in the background.
+         For an editor that means a minute of extra work after every start with nothing to show
+         for it. Loops over a large text still get there, as they run far more often. -->
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredCompilation.CallCountThreshold" Value="30000" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="Assets\app.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

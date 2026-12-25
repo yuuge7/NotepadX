@@ -402,6 +402,23 @@
         </Setter>
     </Style>
 
+    <!-- The shadow behind a menu. It is a picture of its own because the blur is slow to
+         compute: as an effect on the menu itself it was redone for every frame of the fade
+         and every time another item was pointed at. -->
+    <Style x:Key="PopupShadowStyle" TargetType="ContentControl">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="CacheMode" Value="BitmapCache" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContentControl">
+                    <Border Background="{DynamicResource App.SurfaceAlt}" CornerRadius="8" Margin="12"
+                            Effect="{DynamicResource App.PopupShadow}" />
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- Item inside a dropdown / context menu. Handles plain items, checkable
          items and items that open a nested submenu. -->
     <Style x:Key="SubMenuItemStyle" TargetType="MenuItem">
@@ -441,16 +458,18 @@
                                HorizontalOffset="-8"
                                IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
                                Focusable="False" PopupAnimation="Fade">
-                            <Border Background="{DynamicResource App.SurfaceAlt}"
-                                    BorderBrush="{DynamicResource App.Border}" BorderThickness="1"
-                                    CornerRadius="8" Padding="0,5" Margin="12" SnapsToDevicePixels="True"
-                                    Effect="{DynamicResource App.PopupShadow}">
-                                <Border.Resources>
-                                    <Style TargetType="MenuItem" BasedOn="{StaticResource SubMenuItemStyle}" />
-                                    <Style TargetType="Separator" BasedOn="{StaticResource AppSeparatorStyle}" />
-                                </Border.Resources>
-                                <ItemsPresenter />
-                            </Border>
+                            <Grid>
+                                <ContentControl Style="{StaticResource PopupShadowStyle}" />
+                                <Border Background="{DynamicResource App.SurfaceAlt}"
+                                        BorderBrush="{DynamicResource App.Border}" BorderThickness="1"
+                                        CornerRadius="8" Padding="0,5" Margin="12" SnapsToDevicePixels="True">
+                                    <Border.Resources>
+                                        <Style TargetType="MenuItem" BasedOn="{StaticResource SubMenuItemStyle}" />
+                                        <Style TargetType="Separator" BasedOn="{StaticResource AppSeparatorStyle}" />
+                                    </Border.Resources>
+                                    <ItemsPresenter />
+                                </Border>
+                            </Grid>
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>
@@ -479,16 +498,18 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ContextMenu">
-                    <Border Background="{DynamicResource App.SurfaceAlt}"
-                            BorderBrush="{DynamicResource App.Border}" BorderThickness="1"
-                            CornerRadius="8" Padding="0,5" Margin="12" SnapsToDevicePixels="True"
-                            Effect="{DynamicResource App.PopupShadow}">
-                        <Border.Resources>
-                            <Style TargetType="MenuItem" BasedOn="{StaticResource SubMenuItemStyle}" />
-                            <Style TargetType="Separator" BasedOn="{StaticResource AppSeparatorStyle}" />
-                        </Border.Resources>
-                        <ItemsPresenter />
-                    </Border>
+                    <Grid>
+                        <ContentControl Style="{StaticResource PopupShadowStyle}" />
+                        <Border Background="{DynamicResource App.SurfaceAlt}"
+                                BorderBrush="{DynamicResource App.Border}" BorderThickness="1"
+                                CornerRadius="8" Padding="0,5" Margin="12" SnapsToDevicePixels="True">
+                            <Border.Resources>
+                                <Style TargetType="MenuItem" BasedOn="{StaticResource SubMenuItemStyle}" />
+                                <Style TargetType="Separator" BasedOn="{StaticResource AppSeparatorStyle}" />
+                            </Border.Resources>
+                            <ItemsPresenter />
+                        </Border>
+                    </Grid>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -510,16 +531,19 @@
                                VerticalOffset="2"
                                IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
                                Focusable="False" PopupAnimation="Fade">
-                            <Border Background="{DynamicResource App.SurfaceAlt}"
-                                    BorderBrush="{DynamicResource App.Border}" BorderThickness="1"
-                                    CornerRadius="8" Padding="0,5" Margin="12" SnapsToDevicePixels="True"
-                                    MinWidth="240" Effect="{DynamicResource App.PopupShadow}">
-                                <Border.Resources>
-                                    <Style TargetType="MenuItem" BasedOn="{StaticResource SubMenuItemStyle}" />
-                                    <Style TargetType="Separator" BasedOn="{StaticResource AppSeparatorStyle}" />
-                                </Border.Resources>
-                                <ItemsPresenter />
-                            </Border>
+                            <Grid>
+                                <ContentControl Style="{StaticResource PopupShadowStyle}" />
+                                <Border Background="{DynamicResource App.SurfaceAlt}"
+                                        BorderBrush="{DynamicResource App.Border}" BorderThickness="1"
+                                        CornerRadius="8" Padding="0,5" Margin="12" SnapsToDevicePixels="True"
+                                        MinWidth="240">
+                                    <Border.Resources>
+                                        <Style TargetType="MenuItem" BasedOn="{StaticResource SubMenuItemStyle}" />
+                                        <Style TargetType="Separator" BasedOn="{StaticResource AppSeparatorStyle}" />
+                                    </Border.Resources>
+                                    <ItemsPresenter />
+                                </Border>
+                            </Grid>
                         </Popup>
                     </Grid>
                     <ControlTemplate.Triggers>

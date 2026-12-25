@@ -93,6 +93,74 @@ public sealed class FileRegressionTests : IDisposable
     });
 
     [Fact]
+    public void ARestoredTabReadsItsFileWhenItIsFirstLookedAt() => Sta.Run(() =>
+    {
+        string path = Path.Combine(_dir, "later.txt");
+        File.WriteAllText(path, "old");
+        var tab = new DocumentTab { FilePath = path };
+        tab.MarkSynchronized();
+        int loads = 0;
+        tab.LoadWhenNeeded(7, () =>
+        {
+            loads++;
+            tab.SetTextSilently(TextFileIo.Load(path).Text);
+            tab.MarkSynchronized();
+        });
+
+        // Saving the session and coming back to the window must not load it.
+        tab.ApplyOptions(new AppSettings(), 1);
+        Assert.Equal(7, tab.CaretIndex);
+        File.WriteAllText(path, "changed meanwhile");
+        Assert.False(tab.HasChangedOnDisk());
+        Assert.False(tab.IsLoaded);
+        Assert.Equal(0, loads);
+
+        Assert.Equal("changed meanwhile", tab.Editor.Text);
+        Assert.Equal(7, tab.Editor.CaretIndex);
+        Assert.Equal(1, loads);
+        Assert.True(tab.IsLoaded);
+        Assert.False(tab.IsDirty);
+
+        File.WriteAllText(path, "and again, by another program");
+        Assert.True(tab.HasChangedOnDisk());
+    });
+
+    [Fact]
+    public void ATabThatCannotBeReadNeverPassesForAnEmptyOne() => Sta.Run(() =>
+    {
+        string path = Path.Combine(_dir, "gone.txt");
+        var tab = new DocumentTab { FilePath = path };
+        tab.LoadWhenNeeded(3, () => tab.SetTextSilently(TextFileIo.Load(path).Text));
+
+        Assert.ThrowsAny<IOException>(() => tab.Editor);
+        Assert.ThrowsAny<IOException>(() => tab.Editor);
+        Assert.False(tab.IsLoaded);
+        Assert.Equal(3, tab.CaretIndex);
+
+        File.WriteAllText(path, "back");   // and the caret does not end up outside the text
+        Assert.Equal("back", tab.Editor.Text);
+        Assert.Equal(3, tab.Editor.CaretIndex);
+    });
+
+    [Fact]
+    public void AFileInUseIsReadableUnlessItIsLocked()
+    {
+        string path = Path.Combine(_dir, "log.txt");
+        Assert.False(TextFileIo.IsReadable(path));
+
+        using (var writer = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read))
+        {
+            writer.Write("so far"u8);
+            writer.Flush();
+            Assert.True(TextFileIo.IsReadable(path));
+            Assert.Equal("so far", TextFileIo.Load(path).Text);
+        }
+
+        using var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Assert.False(TextFileIo.IsReadable(path));
+    }
+
+    [Fact]
     public void EnterInsertsTheSameLineBreakTheRestOfTheTextHas() => Sta.Run(() =>
     {
         var editor = new DocumentTab().Editor;

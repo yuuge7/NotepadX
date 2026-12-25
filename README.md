@@ -246,7 +246,7 @@ Measured on a Windows 10 desktop, medians of repeated warm starts:
 | Build | Exe | Window ready | Processor time | Private memory |
 | --- | --- | --- | --- | --- |
 | v1.8 | 59 MB | 1.7 s | 3.2 s | 189 MB |
-| Now | 142 MB | 0.75 s | 1.2 s | 39 MB |
+| Now | 142 MB | 0.65 s | 1.1 s | 40 MB, 33 MB once settled |
 | Now, with `-Compress` | 64 MB | 1.15 s | 1.6 s | 111 MB |
 
 Opening another file while NotepadX is running takes 0.12 s instead of 0.71 s.
@@ -262,6 +262,15 @@ Where that comes from, so it does not get lost again:
   smoothly, so there the graphics card takes over, at its usual cost in memory.
 - **A second launch hands its files over before WPF is loaded** (`Program.cs`). Keep
   anything that touches WPF out of that path.
+
+- **Restored files are read when their tab is first shown.** Until then a tab is a name, a
+  caret position and nothing else; `DocumentTab.Editor` loads it on demand.
+- **The menus are built when first used**, and the runtime no longer recompiles methods that
+  are merely warm (`CallCountThreshold` in the project file).
+- **`TextBox.Text` is a full copy after every change.** Nothing may ask for it per keystroke
+  in a long document: the status bar waits for a pause, and line numbers without word wrap
+  come from the layout. With word wrap on, line numbers still need it.
+- **Memory left over from loading goes back to Windows** a few seconds later (`SpareMemory`).
 
 Rerun `packaging\measure-startup.ps1` before changing any of this.
 
@@ -309,6 +318,7 @@ Services/UpdateInstaller puts a new version in place, for the exe and for the MS
 Services/UpdateManager   when to check, and the state the notice bar and Settings show
 Services/AtomicFile      writes the state files so a crash cannot leave half of one
 Services/Rendering       processor or graphics card, and the warm-up at startup
+Services/SpareMemory     returns memory after startup, opening and closing files
 Services/ThemeManager    Fluent theme + palette swapping, Windows accent, theme watch
 Services/SingleInstance  named-pipe handoff so a second launch becomes a tab
 Interop/NativeMethods    DWM and window-message plumbing
